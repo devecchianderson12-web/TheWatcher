@@ -14,8 +14,25 @@ En **Releases → «The Watcher X.Y.Z»** (el marcado como *Latest*) están siem
 - **Linux (cualquier distribución):** `TheWatcher-Linux-x86_64.tar.gz` → descomprimir y ejecutar `./TheWatcher`, o `./install.sh` para el menú.
 
 ## Uso
-- **Barra inferior:** vistas *Cuadrícula / Destacada / Panorámica / Mi planilla*, *Buscar ONVIF*, *Buscar en red*,
-  *Pantalla completa*, *Cámaras*.
+- **Barra inferior:** vistas *Cuadrícula / Destacada / Panorámica / Mi planilla*, estado de la grabación,
+  *Grabación*, *Buscar ONVIF*, *Buscar en red*, *Pantalla completa*, *Cámaras*.
+- **Grabación continua (cíclica):** todas las cámaras graban siempre en la calidad HD de la cámara, copiando el
+  video tal cual llega (sin recomprimir: casi no usa CPU ni afecta la vista en vivo). Botón **Grabación** de la
+  barra: carpeta (disco del sistema, pendrive o disco externo), **espacio máximo** (se calcula con el espacio del
+  disco donde está la carpeta), calidad, minutos por archivo y qué cámaras graban. Al llegar al límite se borra
+  lo más viejo, y así siempre; también si al disco le queda menos de 1 GB (o el 2 %). Los videos con alarmas se
+  borran al final. Si se desconecta el pendrive o disco externo deja de grabar (no llena el disco del sistema) y
+  sigue solo al volver a conectarlo. Archivos: `<carpeta>/<cámara>/<fecha>/<hora>.mkv` (se abren con VLC).
+  Cada cámara que graba muestra un punto rojo en su etiqueta.
+- **Alarma de sabotaje:** detecta **golpes o sacudones**, cámara **tapada**, **desenfocada**, **movida o girada**
+  después de un golpe y **corte de señal** justo después de un golpe. Aparece un cartel rojo con la foto del
+  momento, la cámara titila en rojo, suena un aviso y queda en la lista de alarmas (*Grabación → Últimas
+  alarmas*) con el video en el minuto exacto. Las personas que pasan, los cambios de luz y el paso día/noche no
+  la disparan. Sensibilidad baja / media / alta. Las fotos quedan en `<carpeta>/alarmas`.
+- **Control PTZ** (clic derecho → *Control PTZ*): burbuja bajo la etiqueta de la cámara con un joystick de 8
+  direcciones (mantené apretado para mover, soltá para frenar) y una **estrella** para guardar la posición
+  actual con su foto; tocar la foto vuelve a esa posición (clic derecho la borra). Usa el protocolo de iCSee:
+  cargá el usuario y la contraseña de iCSee en *Cámaras*. Mientras se mueve la cámara la alarma no se dispara.
 - **Clic derecho en una cámara:** Transmisión / Convencional · Resolución · Ajuste de imagen · Fluidez (FPS) ·
   Monitor de rendimiento · Pantalla completa · Personalizar cuadrícula · Cámaras.
 - **Monitor de rendimiento** (la pastilla de arriba al centro): un clic abre su menú para elegir qué mostrar
@@ -43,7 +60,8 @@ En **Releases → «The Watcher X.Y.Z»** (el marcado como *Latest*) están siem
 
 ## Configuración
 `config.json`: Windows `%APPDATA%\TheWatcher` (portable: junto al .exe) · Linux `~/.config/TheWatcher`.
-Claves útiles: `fps_grid`, `fit_mode`, `perf_opacity`, `perf_interval`, `hwaccel`.
+Claves útiles: `fps_grid`, `fit_mode`, `perf_opacity`, `perf_interval`, `hwaccel`, `rec_dir`, `rec_limit_gb`,
+`rec_quality`, `rec_segment_min`, `guard_enabled`, `guard_sens`.
 
 ## Compilar (GitHub Actions)
 Todo está en `build.yml`:

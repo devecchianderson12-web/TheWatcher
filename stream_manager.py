@@ -212,6 +212,8 @@ class CameraWorker(threading.Thread):
         self._stop = threading.Event()
         self._reload = threading.Event()
         self._paused = False
+        self.guard = None                        # alarma de sabotaje (guard.Guard); con ella la cámara se sigue
+        self._guard_frame = None                 # analizando aunque esté en pausa (minimizada / otra maximizada)
 
     # ---- control desde la UI (no bloqueante) ----
     def set_quality(self, quality):
@@ -220,7 +222,18 @@ class CameraWorker(threading.Thread):
 
     def set_paused(self, paused):
         self._paused = paused
-        self._reload.set()
+        if self.guard is None:                   # sin alarma, en pausa se cierra el stream (0 % CPU)
+            self._reload.set()
+
+    def snapshot(self, max_w=960):
+        """Foto del último cuadro analizado (para la alarma). Se llama desde el hilo de la cámara."""
+        fr = self._guard_frame
+        if fr is None:
+            return None
+        w = min(max_w, fr.width)
+        h = max(16, int(fr.height * w / fr.width))
+        arr = fr.to_ndarray(width=w, height=h, format="rgb24")
+        return arr if arr.flags["C_CONTIGUOUS"] else np.ascontiguousarray(arr)
 
     def stop(self):
         self._stop.set()
@@ -230,7 +243,7 @@ class CameraWorker(threading.Thread):
     def run(self):
         backoff = 1.0
         while not self._stop.is_set():
-            if self._paused:
+            if self._paused and self.guard is None:
                 self._stop.wait(0.2)
                 continue
             self._reload.clear()
@@ -241,9 +254,11 @@ class CameraWorker(threading.Thread):
                 err = e
             if self._stop.is_set():
                 break
-            if self._reload.is_set() or self._paused:
+            if self._reload.is_set() or (self._paused and self.guard is None):
                 backoff = 1.0
                 continue
+            if self.guard is not None:
+                self.guard.signal_lost()
             self.on_status(f"Sin señal · {_reason(err)} · reconectando…")
             backoff = 1.0 if got else min(backoff * 2, 15.0)
             self._reload.wait(backoff)
@@ -266,6 +281,8 @@ class CameraWorker(threading.Thread):
         wait_key = 0.0                           # tras un error se espera un cuadro clave (sin manchas grises),
                                                  # como mucho 4 s por si la cámara no marca los cuadros clave
         pacer, steady = Pacer(), Steady()
+        if self.guard is not None:
+            self.guard.reset()
         presenter = Presenter(self.on_frame)
         presenter.start()
         try:
@@ -295,6 +312,16 @@ class CameraWorker(threading.Thread):
                         if not frame.key_frame and time.monotonic() < wait_key:
                             continue
                         wait_key = 0.0
+                    guard = self.guard
+                    if guard is not None and guard.due():
+                        try:                     # 64×36 en gris, 4 veces por segundo: casi gratis
+                            self._guard_frame = frame
+                            guard.feed(frame.to_ndarray(width=64, height=36, format="gray"))
+                        except Exception:
+                            pass
+                        got = True
+                    if self._paused:
+                        continue                 # en pausa con alarma: se analiza pero no se dibuja
                     ts = frame.time              # segundos según la cámara (None si el stream no los trae)
                     if not pacer.accept(time.monotonic() if ts is None else ts, self.fps):
                         continue                 # descarta sin convertir = ahorra CPU

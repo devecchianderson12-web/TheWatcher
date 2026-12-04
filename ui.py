@@ -6,7 +6,7 @@ import time
 from qt import (event_pos, pyqtSignal, QAction, QActionGroup, QApplication, QByteArray, QColor,
                QDialog, QDialogButtonBox, QDrag, qexec, QFontMetrics, QFormLayout, QHBoxLayout, QImage,
                QLineEdit, QListWidget, QMenu, QMimeData, QObject, QPainter, QPainterPath, QPen, QPixmap,
-               QPoint, QPushButton, QRect, QRectF, Qt, QVBoxLayout, QWidget)
+               QPoint, QPushButton, QRect, QRectF, Qt, QTimer, QVBoxLayout, QWidget)
 
 import theme
 from stream_manager import QUALITIES, QUALITY_SUB, CameraWorker, cover_crop, fit_rect
@@ -172,6 +172,14 @@ class VideoWidget(QWidget):
                                    self._emit_frame, self._sig.status.emit)
         self.worker.fit_mode = cfg.get("fit_mode", "stretch")
         self.worker.start()
+        self.ptz = None                        # burbuja PTZ (joystick + posiciones guardadas)
+        self._rec, self._rec_tip = False, ""   # «● REC» en la etiqueta mientras se graba
+        self._alarm_until = 0.0                # borde rojo titilando tras una alarma
+        self._alarm_timer = QTimer(self)
+        self._alarm_timer.setInterval(500)
+        self._alarm_timer.timeout.connect(self._alarm_tick)
+        if cam.get("ptz"):
+            self.set_ptz(True, save=False)
 
     def _emit_frame(self, arr):
         """Hilo de la cámara. Si la UI aún no dibujó el anterior, lo descarta: nunca se acumula cola."""
@@ -216,7 +224,55 @@ class VideoWidget(QWidget):
         self.app.save()
         self.update()
 
+    def set_ptz(self, on, save=True):
+        """Muestra u oculta el control PTZ de esta cámara (se recuerda por cámara)."""
+        if on and self.ptz is None:
+            from ptz_ui import PtzBubble
+            self.ptz = PtzBubble(self)
+            self._fit_ptz()
+        elif not on and self.ptz is not None:
+            self.ptz.shutdown()
+            self.ptz.deleteLater()
+            self.ptz = None
+        if on:
+            self.cam["ptz"] = True
+        else:
+            self.cam.pop("ptz", None)
+        if save:
+            self.app.save()
+
+    def set_rec_state(self, on, text=""):
+        if (on, text) != (self._rec, self._rec_tip):
+            self._rec, self._rec_tip = on, text
+            self.setToolTip("Grabación: " + text if text else "")
+            self.update()
+
+    def flash_alarm(self, seconds=30):
+        """Borde rojo titilando en esta cámara."""
+        self._alarm_until = time.monotonic() + seconds
+        self._alarm_timer.start()
+        self.update()
+
+    def _alarm_tick(self):
+        if time.monotonic() >= self._alarm_until:
+            self._alarm_timer.stop()
+            self._alarm_until = 0.0
+        self.update()
+
+    def _fit_ptz(self):
+        """Si la cámara se ve muy chica para la burbuja, se oculta (vuelve al agrandarla)."""
+        if self.ptz is not None:
+            p = self.ptz
+            fits = self.width() >= p.W1 + 24 and self.height() >= p.y() + p.H0 + 12
+            p.setVisible(fits)
+            if fits:
+                p.raise_()
+                p.relayout()
+
     def shutdown(self):
+        self._alarm_timer.stop()
+        if self.ptz is not None:
+            self.ptz.shutdown()
         self.worker.stop()
 
     # ---- eventos ----
@@ -275,6 +331,7 @@ class VideoWidget(QWidget):
     def resizeEvent(self, e):
         dpr = self.devicePixelRatioF()
         self.worker.target = (max(16, int(self.width() * dpr)), max(16, int(self.height() * dpr)))
+        self._fit_ptz()
 
     def mouseDoubleClickEvent(self, e):
         self.app.toggle_zoom(self)
@@ -329,6 +386,10 @@ class VideoWidget(QWidget):
         show.setChecked(bool(self.app.cfg.get("show_fps")))
         show.triggered.connect(lambda _=False: self.app.toggle_show_fps())
         menu.addAction("FPS de la cámara (máx. 15)…", lambda: self.app.camera_fps(self.cam))
+        ptz = menu.addAction("Control PTZ (mover la cámara y guardar posiciones)")
+        ptz.setCheckable(True)
+        ptz.setChecked(self.ptz is not None)
+        ptz.triggered.connect(lambda on=False: self.set_ptz(on))
         fill_perf_menu(menu.addMenu("Monitor de rendimiento"), self.app)
         menu.addSeparator()
         if self.app.cfg.get("layout_mode") in ("focus", "pano"):
@@ -348,8 +409,9 @@ class VideoWidget(QWidget):
             cs = VideoWidget._corners[dpr] = _corner_pixmaps(theme.TILE_RADIUS, dpr, theme.qc(theme.BG))
         return cs
 
-    def _render_label(self, text, dpr):
-        w, h = QFontMetrics(self._font).horizontalAdvance(text) + 20, 22
+    def _render_label(self, text, dpr, rec=False):
+        dot = 14 if rec else 0
+        w, h = QFontMetrics(self._font).horizontalAdvance(text) + 20 + dot, 22
         pm = QPixmap(int(w * dpr), int(h * dpr))
         pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
@@ -358,9 +420,12 @@ class VideoWidget(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(theme.qc(theme.BG, 190))
         p.drawRoundedRect(QRectF(0, 0, w, h), h / 2, h / 2)
+        if rec:                                                 # punto rojo = grabando
+            p.setBrush(QColor(255, 80, 80))
+            p.drawEllipse(QRectF(10, h / 2 - 4, 8, 8))
         p.setFont(self._font)
         p.setPen(theme.qc(theme.TEXT))
-        p.drawText(QRect(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, text)
+        p.drawText(QRect(dot, 0, w - dot, h), Qt.AlignmentFlag.AlignCenter, text)
         p.end()
         return pm
 
@@ -387,7 +452,7 @@ class VideoWidget(QWidget):
         dpr = self.devicePixelRatioF()
         show = bool(self.app.cfg.get("show_fps") and self.fps_now)
         key = (self.cam.get("name"), self.worker.quality, self.worker.max_h,
-               round(self.fps_now) if show else None, round(self.worker.src_fps) if show else None, dpr)
+               round(self.fps_now) if show else None, round(self.worker.src_fps) if show else None, dpr, self._rec)
         if key != self._label_key:                             # la etiqueta solo se redibuja si cambia
             label = f"{self.cam.get('name', 'Cámara')}  ·  {self.worker.quality}"
             if self.worker.max_h:
@@ -395,7 +460,7 @@ class VideoWidget(QWidget):
             if show:
                 src = self.worker.src_fps
                 label += f"  ·  {self.fps_now:.0f}" + (f"/{src:.0f}" if src else "") + " fps"
-            self._label_key, self._label_pm = key, self._render_label(label, dpr)
+            self._label_key, self._label_pm = key, self._render_label(label, dpr, self._rec)
         p.drawPixmap(8, 8, self._label_pm)
         W, H = self.width(), self.height()
         r = theme.TILE_RADIUS
@@ -410,6 +475,11 @@ class VideoWidget(QWidget):
             p.setPen(QPen(theme.qc(theme.ACCENT), 3))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5), r, r)
+        if self._alarm_until and int(time.monotonic() * 2) % 2 == 0:     # alarma: borde rojo titilando
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setPen(QPen(QColor(255, 80, 80), 4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), r, r)
 
 
 class _PerfSignals(QObject):

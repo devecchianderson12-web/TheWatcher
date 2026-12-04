@@ -10,6 +10,7 @@ import theme
 from camfps_dialog import CameraFpsDialog
 from discovery_dialogs import NetScanDialog, OnvifDialog
 from layout_editor import LayoutDialog
+from security import Security
 from stream_manager import QUALITY_MAIN
 from ui import CamerasDialog, PerfBadge, VideoWidget, fill_perf_menu, perf_items
 from update_ui import Updater
@@ -46,6 +47,7 @@ class MainWindow(QWidget):
         self._dims, self._unassigned = (0, 0), []
         self._fs = False
 
+        self.security = None                      # grabación continua + alarma de sabotaje
         self.stage = QWidget()
         self.grid = QGridLayout(self.stage)
         self.grid.setContentsMargins(0, 0, 0, 0)
@@ -64,7 +66,11 @@ class MainWindow(QWidget):
         self._configure_perf()
         self._update_perf()
 
+        self.security = Security(self)
+        self.toolbar.layout().insertWidget(self._status_pos, self.security.status_label)
         self.rebuild()
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":     # en el autodiagnóstico no se graba
+            self.security.start()
         if not self.cfg["cameras"]:
             QTimer.singleShot(300, self.manage_cameras)
         self.updater = Updater(self)              # cartel «Hay una actualización» (abajo a la derecha)
@@ -93,7 +99,9 @@ class MainWindow(QWidget):
             h.addWidget(b)
             self.mode_btns[mode] = b
         h.addStretch(1)
+        self._status_pos = h.count()              # acá va «● Grabando …»
         for label, tip, fn in (
+                ("Grabación", "Grabación continua, carpeta, espacio y alarmas", self.recording_settings),
                 ("Buscar ONVIF", "Busca dispositivos ONVIF (como VMS Lite)", lambda: self.discover("onvif")),
                 ("Buscar en red", "Escanea la red IPv4 buscando cámaras", lambda: self.discover("net")),
                 ("Pantalla completa", "Pantalla completa (F11)", self.toggle_fullscreen),
@@ -149,6 +157,8 @@ class MainWindow(QWidget):
             self.exit_btn.move(self.width() - self.exit_btn.width() - 12, 12)
         if hasattr(self, "updater"):
             self.updater.reposition()
+        if getattr(self, "security", None) is not None:
+            self.security.reposition()
 
     def _sync_modes(self):
         mode = self.cfg.get("layout_mode", "grid")
@@ -203,6 +213,8 @@ class MainWindow(QWidget):
                 w = VideoWidget(by_id[cell["cam"]], self)
                 self.grid.addWidget(w, cell["r"], cell["c"], cell["rs"], cell["cs"])
                 self.widgets.append(w)
+        if self.security is not None:
+            self.security.attach()            # alarma y «● REC» en las cámaras nuevas
 
     def _update_perf(self):
         self.perf.set_active(bool(self.cfg.get("perf_monitor", True)) and not self._mini)
@@ -343,6 +355,8 @@ class MainWindow(QWidget):
     def _cameras_changed(self):
         self.save()
         self.rebuild()
+        if self.security is not None:
+            self.security.apply()             # grabadores para cámaras nuevas / borradas
         if self._unassigned:              # hay más cámaras que celdas libres (planilla propia)
             QMessageBox.information(self, "The Watcher",
                                     "Hay cámaras sin celda. Amplía o reorganiza tu planilla.")
@@ -414,9 +428,15 @@ class MainWindow(QWidget):
             elif self._fs:
                 self._set_fullscreen(False)
 
+    def recording_settings(self, show_alarms=False):
+        from rec_dialog import RecordingDialog
+        qexec(RecordingDialog(self, show_alarms))
+
     def closeEvent(self, e):
         if hasattr(self, "updater"):
             self.updater.shutdown()
+        if self.security is not None:
+            self.security.shutdown()          # cierra bien los archivos que se estaban grabando
         for w in self.widgets:
             w.shutdown()
         super().closeEvent(e)

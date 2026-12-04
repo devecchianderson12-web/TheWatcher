@@ -24,6 +24,15 @@ DEFAULTS = {
     "perf_net_dir": "both",       # both | down | up
     "layout_mode": "grid",        # grid | focus | pano | custom
     "layout": None,               # None = cuadrícula automática; ver layout.py
+    "rec_enabled": True,          # grabación continua de todas las cámaras
+    "rec_dir": "",                # "" = se elige sola al arrancar (Videos/TheWatcher)
+    "rec_limit_gb": 0,            # espacio máximo de las grabaciones (0 = se calcula según el disco)
+    "rec_quality": "main",        # main (HD de la cámara) | sub (liviana)
+    "rec_segment_min": 10,        # minutos por archivo
+    "rec_skip": [],               # ids de cámaras que no graban
+    "guard_enabled": True,        # alarma de sabotaje (golpe, tapada, movida, corte)
+    "guard_sens": "media",        # baja | media | alta
+    "guard_sound": True,
 }
 
 

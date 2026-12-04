@@ -129,8 +129,41 @@ def _gui_check():
     assert fd._rows["ExtraFormat"].value() == 12
     assert fd.steady.isChecked() and fd.wifi.isChecked()
     assert not fd.grab().isNull()
+    import guard as GD                                    # alarma de sabotaje: un sacudón la dispara
+    hits = []
+    clk = [0.0]
+    g = GD.Guard(hits.append, "media", clock=lambda: clk[0])
+    rng = np.random.default_rng(0)
+    scene = rng.integers(0, 255, (36, 64)).astype(np.uint8)
+    for i in range(80):
+        g.feed(np.roll(scene, (i % 7) * 6 if 50 <= i < 54 else 0, 1))
+        clk[0] += 0.25
+    assert "golpe" in hits, hits
+    assert w.worker.guard is not None                     # la alarma queda puesta en cada cámara
+    w.set_rec_state(True, "grabando")                     # «● REC» en la etiqueta
+    w.flash_alarm(1)                                      # borde rojo de alarma
+    assert not w.grab().isNull()
+    w.set_ptz(True, save=False)                           # burbuja PTZ (joystick + estrella)
+    assert w.ptz is not None and not w.ptz.grab().isNull()
+    w.ptz.set_pad_open(True, animate=False)               # el joystick se despliega
+    assert w.ptz.height() == w.ptz.H1 and not w.ptz.grab().isNull()
+    w.ptz.panel.open_panel()                              # panel de posiciones (¼ de la cámara)
+    w.ptz.panel.anim.stop()
+    w.ptz.panel._step(1.0)
+    assert w.ptz.panel.isVisible() and not w.ptz._open and not w.ptz.panel.grab().isNull()
+    w.ptz.panel.close_panel(animate=False)
+    w.set_ptz(False, save=False)
+    win.security.toast.show_alarm("⚠ Alarma · Prueba", "Golpe o sacudón", None, True)
+    assert not win.security.toast.grab().isNull()
+    win.security.toast.hide()
+    win.security.refresh_status()
+    from rec_dialog import RecordingDialog                # grabación: carpeta, espacio cíclico, alarmas
+    rd = RecordingDialog(win)
+    assert rd.limit.maximum() >= 1 and not rd.grab().isNull()
+    rd.reject()
     for x in list(win.widgets):
         x.shutdown()
+    win.security.shutdown()
     return "OK (Qt %s)" % qt.QT_VERSION_STR
 
 

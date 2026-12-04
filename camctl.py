@@ -12,6 +12,13 @@ OK = (100, 515)                 # 515 = correcto, pero la cámara pide reiniciar
 STREAMS = (("MainFormat", "Convencional"), ("ExtraFormat", "Transmisión"))
 LIMIT = 15                      # tope propio: más FPS satura el Wi-Fi de las cámaras y se cortan
 
+# ---- PTZ (mover la cámara y posiciones guardadas) ----
+PTZ_CONTROL = 1400
+PTZ_DIRS = {"up": "DirectionUp", "down": "DirectionDown", "left": "DirectionLeft", "right": "DirectionRight",
+            "up-left": "DirectionLeftUp", "up-right": "DirectionRightUp",
+            "down-left": "DirectionLeftDown", "down-right": "DirectionRightDown"}
+PTZ_START, PTZ_STOP = 65535, -1          # «Preset» de un movimiento: empezar (sigue hasta el stop) / parar
+
 
 class CamError(Exception):
     pass
@@ -92,6 +99,17 @@ class Cam:
 
     def set(self, name, value):
         self._named(CONFIG_SET, name, value)
+
+    def ptz(self, command, preset, step=5, channel=0):
+        """Comando PTZ: dirección (con PTZ_START / PTZ_STOP) o SetPreset / GotoPreset / ClearPreset (con su número)."""
+        param = {"AUX": {"Number": 0, "Status": "On"}, "Channel": channel, "MenuOpts": "Enter",
+                 "POINT": {"bottom": 0, "left": 0, "right": 0, "top": 0}, "Pattern": "SetBegin",
+                 "Preset": preset, "Step": step, "Tour": 0}
+        r = self.request(PTZ_CONTROL, {"Name": "OPPTZControl", "SessionID": "0x%08X" % self.session,
+                                       "OPPTZControl": {"Command": command, "Parameter": param}})
+        if r.get("Ret") not in OK:
+            raise CamError("La cámara no tiene PTZ" if r.get("Ret") == 118
+                           else f"La cámara rechazó el control PTZ (código {r.get('Ret')})")
 
 
 def _max_fps(cam):
@@ -177,3 +195,4 @@ def write_fps(host, user, password, wanted, port=PORT, low_lux=None, wifi=None):
                 ch["LowLuxMode"] = int(low_lux)
             cam.set("Camera.ParamEx", px)
         return _state(cam, cam.get("Simplify.Encode"), top)
+
