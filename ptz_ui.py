@@ -1,28 +1,31 @@
 """Control PTZ dentro de la imagen de cada cámara: una burbuja redondeada con un joystick (mantener apretado
 = mover; soltar = parar) y una estrella para guardar la posición actual y volver a ella tocando su foto.
-Las posiciones se guardan en la propia cámara (presets), así que también valen en iCSee."""
+Habla ONVIF sin pedir usuario. Las posiciones se guardan en la propia cámara (presets ONVIF)."""
 import math
 import os
 import queue
 import threading
-import time
+from datetime import timedelta
 
 from qt import (pyqtSignal, QAction, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QIcon, QLabel, QMenu, QObject,
                 QPainter, QPainterPath, QPen, QPixmap, QPoint, QPointF, QPushButton, QRect, QRectF, QScrollArea, QSize,
                 Qt, QToolButton, QToolTip, QVariantAnimation, QVBoxLayout, QWidget, qexec)
 
-import camctl
 import config
+import discovery as D
 import theme
 
-IDLE_CLOSE_S = 15.0          # se cierra la sesión con la cámara tras este rato sin usarla (la cámara la vence a ~20 s)
 MAX_MOVE_S = 60.0            # por seguridad: si nunca llega el «soltar», se frena sola
 MAX_PRESETS = 12
 STAR_COLOR = "#ffc857"
+SPEED = 0.5                  # velocidad de giro (ONVIF: -1..1)
+PTZ_VECTORS = {"up": (0, SPEED), "down": (0, -SPEED), "left": (-SPEED, 0), "right": (SPEED, 0),
+               "up-left": (-SPEED, SPEED), "up-right": (SPEED, SPEED),
+               "down-left": (-SPEED, -SPEED), "down-right": (SPEED, -SPEED)}
 
 
 def creds(cam):
-    """Usuario/contraseña de iCSee; si no se cargaron aparte, los mismos del video (suelen ser iguales)."""
+    """Solo si la cámara pide usuario para ONVIF: los que ya tiene cargados (iCSee o los del video)."""
     if cam.get("ctrl_password"):
         return cam.get("ctrl_user") or cam.get("user") or "admin", cam["ctrl_password"]
     return cam.get("user") or "admin", cam.get("password", "")
@@ -40,17 +43,104 @@ def _pos(e):
 
 class _Signals(QObject):
     error = pyqtSignal(str)
-    info = pyqtSignal(str)
+    saved = pyqtSignal(int, str)
+
+
+class Onvif:
+    """PTZ por ONVIF (como iCSee, ONVIF Device Manager, etc.). Primero sin usuario: las cámaras XM/iCSee lo
+    aceptan así. Si la cámara lo pide, usa el usuario y la contraseña que ya tiene cargados para el video."""
+    NS = 'xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema"'
+
+    def __init__(self, cam):
+        self.cam = cam
+        self.ptz_url = self.profile = None
+        self.auth = None                       # None = sin usuario; (usuario, contraseña) si la cámara lo pidió
+        self.offset = timedelta(0)
+
+    def _call(self, url, body):
+        if self.auth is None:
+            try:
+                return D._post(url, body, timeout=4)
+            except D.OnvifError as e:
+                if "contraseña" not in str(e):
+                    raise
+                self.auth = creds(self.cam)
+        return D._post(url, body, self.auth[0], self.auth[1], self.offset, timeout=4)
+
+    def connect(self):
+        if self.ptz_url:
+            return
+        ip = str(self.cam.get("ip", ""))
+        ports = [int(self.cam["onvif_port"])] if self.cam.get("onvif_port") else [8899, 80, 2020]
+        last = None
+        for port in ports:
+            dev = f"http://{ip}:{port}/onvif/device_service"
+            try:
+                root = self._call(dev, '<tds:GetCapabilities xmlns:tds="http://www.onvif.org/ver10/device/wsdl">'
+                                       '<tds:Category>All</tds:Category></tds:GetCapabilities>')
+            except D.OnvifError as e:
+                last = e
+                continue
+            self.offset = D.get_time_offset(dev)
+            ptz = media = None
+            for el in root.iter():
+                if D._local(el.tag) == "PTZ":
+                    ptz = D._find_text(el, "XAddr") or ptz
+                elif D._local(el.tag) == "Media":
+                    media = D._find_text(el, "XAddr") or media
+            if not ptz:
+                raise D.OnvifError("la cámara no tiene PTZ")
+            root = self._call(media or dev, '<trt:GetProfiles xmlns:trt="http://www.onvif.org/ver10/media/wsdl"/>')
+            tokens = [p.get("token") for p in D._find_all(root, "Profiles") if p.get("token")]
+            if not tokens:
+                raise D.OnvifError("la cámara no informó perfiles de video")
+            self.ptz_url, self.profile = ptz, tokens[0]
+            return
+        raise last or D.OnvifError("sin respuesta de ONVIF")
+
+    def _ptz(self, op, inner=""):
+        self.connect()
+        return self._call(self.ptz_url, f'<tptz:{op} {self.NS}><tptz:ProfileToken>{self.profile}'
+                                        f'</tptz:ProfileToken>{inner}</tptz:{op}>')
+
+    def move(self, direction):
+        x, y = PTZ_VECTORS[direction]
+        self._ptz("ContinuousMove", f'<tptz:Velocity><tt:PanTilt x="{x}" y="{y}"/></tptz:Velocity>')
+
+    def stop(self):
+        self._ptz("Stop", "<tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom>")
+
+    def presets(self):
+        root = self._ptz("GetPresets")
+        return {p.get("token") for p in D._find_all(root, "Preset") if p.get("token")}
+
+    def set_preset(self, n, taken):
+        """Guarda la posición actual con un número que no use la cámara (no pisa las de iCSee)."""
+        k = n
+        while str(k) in taken:
+            k += 1
+        try:
+            root = self._ptz("SetPreset", f"<tptz:PresetName>TheWatcher {n}</tptz:PresetName>"
+                                          f"<tptz:PresetToken>{k}</tptz:PresetToken>")
+        except D.OnvifError:                   # hay cámaras que eligen el número ellas mismas
+            root = self._ptz("SetPreset", f"<tptz:PresetName>TheWatcher {n}</tptz:PresetName>")
+        return D._find_text(root, "PresetToken") or str(k)
+
+    def goto(self, token):
+        self._ptz("GotoPreset", f"<tptz:PresetToken>{token}</tptz:PresetToken>")
+
+    def remove(self, token):
+        self._ptz("RemovePreset", f"<tptz:PresetToken>{token}</tptz:PresetToken>")
 
 
 class PtzWorker:
-    """Un hilo por cámara con PTZ. Los comandos se encolan y se mandan en orden por una sola sesión DVRIP,
-    así la interfaz nunca espera a la red."""
+    """Un hilo por cámara con PTZ. Los comandos se encolan y se mandan en orden, así la interfaz nunca espera
+    a la red."""
 
-    def __init__(self, cam, on_error, on_info):
-        self.cam, self.on_error, self.on_info = cam, on_error, on_info
+    def __init__(self, cam, on_error, on_saved):
+        self.cam, self.on_error, self.on_saved = cam, on_error, on_saved
         self.q = queue.Queue()
-        self._link, self._last = None, 0.0
+        self.link = Onvif(cam)
         self._moving = None
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -62,91 +152,55 @@ class PtzWorker:
         self.q.put(("stop", None))
 
     def save(self, n):
-        self.q.put(("SetPreset", n))
+        self.q.put(("save", n))
 
-    def goto(self, n):
-        self.q.put(("GotoPreset", n))
+    def goto(self, token):
+        self.q.put(("goto", token))
 
-    def clear(self, n):
-        self.q.put(("ClearPreset", n))
+    def clear(self, token):
+        self.q.put(("clear", token))
 
     def quit(self):
         self.q.put(("stop", None))
         self.q.put(("quit", None))
 
     # -- hilo --
-    def _session(self):
-        if self._link is not None and time.monotonic() - self._last > IDLE_CLOSE_S:
-            self._close()
-        if self._link is None:
-            user, password = creds(self.cam)
-            link = camctl.Cam(str(self.cam.get("ip", "")), int(self.cam.get("ctrl_port", camctl.PORT)), timeout=4.0)
-            try:
-                link.login(user, password)
-            except Exception:
-                link.close()
-                raise
-            self._link = link
-        self._last = time.monotonic()
-        return self._link
-
-    def _close(self):
-        if self._link is not None:
-            self._link.close()
-            self._link = None
-
-    def _send(self, command, preset):
-        ch = int(self.cam.get("ptz_channel", 0))
-        for attempt in (1, 2):                      # si la sesión venció, reconecta una vez
-            try:
-                self._session().ptz(command, preset, channel=ch)
-                return True
-            except camctl.CamError as e:
-                self._close()
-                msg = str(e)
-                if attempt == 2 or "contraseña" in msg or "PTZ" in msg:
-                    if "contraseña" in msg:
-                        msg += " · cargá el usuario y la contraseña de iCSee en «Administrar cámaras»"
-                    self.on_error(msg)
-                    return False
-        return False
-
     def _stop_moving(self):
         if self._moving:
-            cmd = camctl.PTZ_DIRS[self._moving]
-            if not self._send(cmd, camctl.PTZ_STOP):
-                self._send(cmd, camctl.PTZ_STOP)    # el freno se reintenta
             self._moving = None
+            try:
+                self.link.stop()
+            except D.OnvifError:
+                self.link.stop()                # el freno se reintenta
 
     def _run(self):
         while True:
             try:
-                op, arg = self.q.get(timeout=MAX_MOVE_S if self._moving else IDLE_CLOSE_S)
-            except queue.Empty:
-                if self._moving:                    # nunca llegó el «soltar»: se frena sola
-                    self._stop_moving()
-                else:
-                    self._close()
-                continue
+                op, arg = self.q.get(timeout=MAX_MOVE_S if self._moving else None)
+            except queue.Empty:                 # nunca llegó el «soltar»: se frena sola
+                op, arg = "stop", None
+            if op == "quit":
+                return
             try:
-                if op == "quit":
-                    self._close()
-                    return
                 if op == "move":
                     if self._moving != arg:
-                        self._stop_moving()
-                    if self._send(camctl.PTZ_DIRS[arg], camctl.PTZ_START):
                         self._moving = arg
+                        self.link.move(arg)
                 elif op == "stop":
                     self._stop_moving()
-                else:                               # SetPreset / GotoPreset / ClearPreset
+                else:
                     self._stop_moving()
-                    if self._send(op, int(arg)) and op == "SetPreset":
-                        self.on_info(f"Posición {arg} guardada")
-            except Exception as e:                  # nada debe matar el hilo
-                self._close()
+                    if op == "save":
+                        self.on_saved(int(arg), self.link.set_preset(int(arg), self.link.presets()))
+                    elif op == "goto":
+                        self.link.goto(arg)
+                    elif op == "clear":
+                        self.link.remove(arg)
+            except Exception as e:              # nada debe matar el hilo
+                self._moving = None
+                self.link.ptz_url = None        # la próxima vez se vuelve a preguntar todo a la cámara
                 try:
-                    self.on_error(f"error inesperado ({type(e).__name__})")
+                    self.on_error(str(e) if isinstance(e, D.OnvifError) else f"error inesperado ({type(e).__name__})")
                 except RuntimeError:
                     pass
 
@@ -203,8 +257,8 @@ class PtzBubble(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._sig = _Signals()
         self._sig.error.connect(self._show_error)
-        self._sig.info.connect(self._show_info)
-        self.worker = PtzWorker(self.cam, self._emit_error, self._emit_info)
+        self._sig.saved.connect(self._on_saved)
+        self.worker = PtzWorker(self.cam, self._emit_error, self._emit_saved)
         self._active, self._hover, self._btn_hover = None, None, None
         self._pm, self._pm_key = None, None
         self._open, self._prog, self._eased = False, 0.0, 0.0   # joystick desplegado, avance de la animación
@@ -220,11 +274,19 @@ class PtzBubble(QWidget):
         except RuntimeError:                               # la cámara ya se cerró
             pass
 
-    def _emit_info(self, text):
+    def _emit_saved(self, n, token):
         try:
-            self._sig.info.emit(text)
+            self._sig.saved.emit(n, token)
         except RuntimeError:
             pass
+
+    def _on_saved(self, n, token):
+        """La cámara confirmó la posición: se anota con qué número la guardó."""
+        for pr in self._presets():
+            if int(pr["n"]) == n:
+                pr["token"] = token
+        self.video.app.save()
+        self._show_info(f"Posición {n} guardada")
 
     # ---- desplegar / esconder el joystick ----
     def set_pad_open(self, on, animate=True):
@@ -478,14 +540,24 @@ class PtzBubble(QWidget):
         self.panel.refill()
         self.update()
 
+    def _token(self, n):
+        pr = next((x for x in self._presets() if int(x["n"]) == n), None)
+        return str(pr["token"]) if pr and pr.get("token") else None
+
     def goto(self, n):
+        tok = self._token(n)
+        if tok is None:
+            self._show_error("esa posición no llegó a guardarse en la cámara: borrala y guardala de nuevo")
+            return
         self._quiet(20)                                    # el viaje a una posición tarda unos segundos
-        self.worker.goto(n)
+        self.worker.goto(tok)
 
     def delete(self, n):
+        tok = self._token(n)
         self.cam["ptz_presets"] = [x for x in self._presets() if int(x["n"]) != n]
         self.video.app.save()
-        self.worker.clear(n)
+        if tok is not None:
+            self.worker.clear(tok)
         try:
             os.remove(thumb_path(self.cam, n))
         except OSError:

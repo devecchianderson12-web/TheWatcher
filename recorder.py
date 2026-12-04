@@ -1,8 +1,9 @@
 """Grabación continua y cíclica.
 
-- Cada cámara graba su stream HD (o el liviano, a elección) SIN volver a codificar: los paquetes de la cámara
-  se copian tal cual a archivos .mkv. Es la máxima calidad posible y casi no usa CPU, así que no le quita
-  fluidez a la vista en vivo. Es una conexión propia, independiente de lo que se ve en pantalla.
+- Cada cámara graba los mismos paquetes que ya llegan para la vista en vivo, SIN volver a codificar y SIN abrir
+  otra conexión: una segunda conexión por cámara (para grabar en HD) satura el WiFi de las cámaras y la vista
+  en vivo se traba, y la vista en vivo es lo primero. Se graba en la calidad que se está viendo
+  (Transmisión en la cuadrícula; Convencional/HD al maximizar o si se elige para esa cámara).
 - Archivos de N minutos (empiezan siempre en un cuadro clave):
   <carpeta>/<cámara>/<AAAA-MM-DD>/<HH-MM-SS>.mkv  (.mkv se puede ver aunque se corte la luz a mitad).
 - Cíclico: si las grabaciones pasan el límite elegido, o al disco le queda poco lugar, se borra lo más viejo.
@@ -11,6 +12,7 @@
   se graba en otro lado (no se llena el disco del sistema): se espera a que vuelva."""
 import json
 import os
+import queue
 import re
 import shutil
 import sys
@@ -18,8 +20,6 @@ import threading
 import time
 
 import av
-
-from stream_manager import OPEN_TIMEOUT, QUALITY_MAIN, QUALITY_SUB, READ_TIMEOUT, _reason, build_url
 
 MARKER = ".thewatcher"
 EVENTS = "eventos.jsonl"
@@ -230,177 +230,229 @@ def _add_template(out, stream):
 
 
 class Recorder(threading.Thread):
-    """Graba una cámara sin parar (reconecta sola). status: texto corto para la interfaz."""
+    """Graba una cámara con los MISMOS paquetes que ya llegan para la vista en vivo: no abre otra conexión
+    (una segunda conexión satura el WiFi de la cámara y la vista se traba) ni recomprime (casi 0 % CPU).
 
-    def __init__(self, cam, template, get_cfg, storage, on_status=None):
+    Lo alimenta el hilo de la cámara (begin / feed / end, que nunca esperan al disco); este hilo escribe."""
+    BACKLOG = 3000                     # paquetes en espera (~2 min); si el disco no da abasto se corta el archivo
+
+    def __init__(self, cam, get_cfg, storage, on_status=None):
         super().__init__(daemon=True)
-        self.cam, self.template, self.get_cfg, self.storage = cam, template, get_cfg, storage
+        self.cam, self.get_cfg, self.storage = cam, get_cfg, storage
         self.on_status = on_status or (lambda s: None)
         self.status, self.recording = "", False
         self.path = None                       # archivo que se está escribiendo
         self.file_t0 = 0.0                     # hora (reloj de la PC) en que empezó ese archivo
-        self._out = self._vout = self._aout = None
-        self._a_pcm, self._base_v, self._base_a = False, None, None
         self.rate = 0.0                        # bytes/s medidos (para estimar cuántos días alcanzan)
+        self.q = queue.Queue()
         self._halt = threading.Event()
+        self._lock = threading.Lock()
+        # estado del lado de la cámara
+        self._owner = self._vin = self._ain = None
+        self._a_params = None
+        self._open, self._seg_start, self._dropping, self._failed = False, 0.0, False, False
 
     def stop(self):
-        self._halt.set()
+        with self._lock:
+            self._halt.set()
+            self._close_seg()
+        self.q.put(("quit",))
 
     def _set(self, text, rec):
+        if (text, rec) == (self.status, self.recording):
+            return
         self.status, self.recording = text, rec
         try:
             self.on_status(text)
         except RuntimeError:
             pass
 
-    def run(self):
-        backoff = 2.0
-        while not self._halt.is_set():
-            cfg = self.get_cfg()
-            root = cfg.get("rec_dir") or ""
-            if not prepare_root(root):
-                self._set("carpeta de grabación no disponible (¿se desconectó el disco?)", False)
-                self._halt.wait(20)
-                continue
-            if not self.storage.can_write(root):
-                self.storage.kick()
-                self._set("disco lleno: liberando espacio…", False)
-                self._halt.wait(10)
-                continue
-            err, wrote = None, False
-            try:
-                wrote = self._session(cfg, root)
-            except Exception as e:
-                err = e
-            self._close_file()
+    # ---- lado de la cámara (hilo de la vista en vivo) ----
+    def begin(self, owner, vin, ain):
+        with self._lock:
             if self._halt.is_set():
-                break
-            self._set(f"sin señal · {_reason(err)} · reintentando…", False)
-            backoff = 2.0 if wrote else min(backoff * 2, 30.0)
-            self._halt.wait(backoff)
-        self._close_file()
-        self._set("", False)
+                return
+            self._close_seg()
+            self._owner, self._vin, self._ain = owner, vin, ain
+            self._a_params = None
+            if ain is not None:
+                try:
+                    cc = ain.codec_context
+                    self._a_params = (cc.name, cc.sample_rate or 8000, cc.layout.name if cc.layout else "mono")
+                except Exception:
+                    pass
+            self._set("esperando imagen…", False)
 
-    # ---- archivo ----
-    def _open_file(self, root, vin, ain):
+    def end(self, owner):
+        with self._lock:
+            if owner is not self._owner:
+                return
+            self._close_seg()
+            self._owner = self._vin = self._ain = None
+            if not self._halt.is_set():
+                self._set("sin señal de la cámara", False)
+
+    def feed(self, owner, pkt, is_video):
+        """Recibe cada paquete de la cámara. No bloquea: solo encola."""
+        if owner is not self._owner or pkt.dts is None or pkt.size == 0:
+            return
+        with self._lock:
+            if owner is not self._owner or self._halt.is_set():
+                return
+            if is_video and pkt.is_keyframe:
+                t = float(pkt.dts * pkt.time_base) if pkt.time_base else 0.0
+                seg_s = max(0.05, float(self.get_cfg().get("rec_segment_min", 10) or 10)) * 60
+                if (not self._open or self._dropping or self._failed or t - self._seg_start >= seg_s
+                        or t < self._seg_start):
+                    if self.q.qsize() > self.BACKLOG // 2:
+                        return                         # el disco todavía no se puso al día
+                    self._close_seg()
+                    if self._new_file():
+                        self._seg_start = t
+            if not self._open or self._dropping or self._failed:
+                return
+            if self.q.qsize() > self.BACKLOG:          # disco lento: se descarta hasta el próximo cuadro clave
+                self._dropping = True
+                self._set("el disco no da abasto: se saltean unos segundos", True)
+                return
+            self.q.put(("pkt", pkt, is_video))
+
+    def _close_seg(self):
+        if self._open:
+            self.q.put(("close",))
+            self._open = False
+        self._dropping = self._failed = False
+
+    def _new_file(self):
+        root = self.get_cfg().get("rec_dir") or ""
+        if not prepare_root(root):
+            self._set("carpeta de grabación no disponible (¿se desconectó el disco?)", False)
+            return False
+        if not self.storage.can_write(root):
+            self.storage.kick()
+            self._set("disco lleno: liberando espacio…", False)
+            return False
         now = time.localtime()
-        folder = os.path.join(root, safe_name(self.cam.get("name")), time.strftime("%Y-%m-%d", now))
-        os.makedirs(folder, exist_ok=True)
-        stem = os.path.join(folder, time.strftime("%H-%M-%S", now))
-        path, k = stem + ".mkv", 2
-        while os.path.exists(path):            # reconexión en el mismo segundo: nunca pisa un archivo
-            path, k = f"{stem}_{k}.mkv", k + 1
-        out = av.open(path, "w", format="matroska")
-        vout = _add_template(out, vin)
-        aout, self._a_pcm = None, False
-        if ain is not None:
+        try:
+            folder = os.path.join(root, safe_name(self.cam.get("name")), time.strftime("%Y-%m-%d", now))
+            os.makedirs(folder, exist_ok=True)
+            stem = os.path.join(folder, time.strftime("%H-%M-%S", now))
+            path, k = stem + ".mkv", 2
+            while os.path.exists(path):        # reconexión en el mismo segundo: nunca pisa un archivo
+                path, k = f"{stem}_{k}.mkv", k + 1
+            out = av.open(path, "w", format="matroska")
+            vout = _add_template(out, self._vin)
+        except Exception:
+            self._set("no se puede escribir en la carpeta de grabación", False)
+            return False
+        aout, dec = None, None
+        if self._ain is not None:
             try:
-                aout = _add_template(out, ain)
+                aout = _add_template(out, self._ain)
             except Exception:                  # G.711 de las cámaras: el .mkv no lo admite, va como PCM
-                try:                           # (8 kHz mono: no gasta CPU y se escucha en cualquier reproductor)
-                    aout = out.add_stream("pcm_s16le", rate=ain.codec_context.sample_rate or 8000)
+                if self._a_params:             # (8 kHz mono: no gasta CPU y se escucha en cualquier reproductor)
+                    name, rate, layout = self._a_params
                     try:
-                        aout.layout = ain.codec_context.layout.name
-                    except Exception:
-                        aout.layout = "mono"
-                    self._a_pcm = True
-                except Exception:              # si tampoco se puede, se graba solo el video
-                    aout = None
-        self._out, self._vout, self._aout = out, vout, aout
-        self._base_v = self._base_a = None
-        self.path, self.file_t0 = path, time.time()
+                        dec = av.CodecContext.create(name, "r")
+                        dec.sample_rate = rate
+                        try:
+                            dec.layout = layout
+                        except Exception:
+                            pass
+                        aout = out.add_stream("pcm_s16le", rate=rate)
+                        try:
+                            aout.layout = layout
+                        except Exception:
+                            pass
+                    except Exception:          # si tampoco se puede, se graba solo el video
+                        aout, dec = None, None
         with self.storage.lock:
             self.storage.active.add(path)
         self.storage.kick()
-        return path
+        self.path, self.file_t0 = path, time.time()
+        self.q.put(("file", {"out": out, "vout": vout, "aout": aout, "dec": dec, "path": path,
+                             "vtb": self._vin.time_base, "atb": self._ain.time_base if self._ain else None,
+                             "base_v": None, "base_a": None}))
+        self._open = True
+        self._set("grabando", True)
+        return True
 
-    def _close_file(self):
-        out = getattr(self, "_out", None)
-        if out is not None:
+    # ---- hilo que escribe ----
+    def run(self):
+        cur = None
+        nbytes, t_rate = 0, time.monotonic()
+        while True:
+            item = self.q.get()
+            kind = item[0]
+            if kind == "quit":
+                break
+            if kind in ("file", "close"):
+                self._finish(cur)
+                cur = item[1] if kind == "file" else None
+                continue
+            if cur is None:
+                continue
             try:
-                out.close()
-            except Exception:
-                pass
-        self._out = None
-        if self.path:
-            with self.storage.lock:
-                self.storage.active.discard(self.path)
-        self.path = None
+                nbytes += self._mux(cur, item[1], item[2])
+            except ValueError:                 # (av.ArgumentError es un ValueError)
+                pass                           # un paquete raro de la cámara: se saltea, el archivo sigue
+            except Exception:                  # p. ej. se desconectó el pendrive: se reintenta en el próximo
+                self._finish(cur)              # cuadro clave (si la carpeta no está, se avisa)
+                cur = None
+                self._failed = True
+            now = time.monotonic()
+            if now - t_rate >= 30:
+                self.rate, nbytes, t_rate = nbytes / (now - t_rate), 0, now
+        self._finish(cur)
+        self._set("", False)
 
-    def _mux_pcm(self, pkt):
+    def _mux(self, cur, pkt, is_video):
+        out = cur["out"]
+        if is_video:
+            if cur["base_v"] is None:
+                cur["base_v"] = pkt.dts
+                cur["base_a"] = (int(pkt.dts * cur["vtb"] / cur["atb"]) if cur["atb"] else 0)
+            base, dst = cur["base_v"], cur["vout"]
+        else:
+            if cur["aout"] is None or cur["base_a"] is None or pkt.dts < cur["base_a"]:
+                return 0
+            base, dst = cur["base_a"], cur["aout"]
+            if cur["dec"] is not None:         # audio G.711 -> PCM
+                try:
+                    for fr in cur["dec"].decode(pkt):
+                        fr.pts = None if fr.pts is None else fr.pts - base
+                        for p in dst.encode(fr):
+                            out.mux(p)
+                except Exception:              # un paquete de audio roto no corta la grabación
+                    pass
+                return pkt.size
+        dts = pkt.dts - base
+        key = "last_v" if is_video else "last_a"
+        last = cur.get(key)
+        if last is not None and dts <= last:   # la vista en vivo no reordena marcas: el .mkv las exige crecientes
+            dts = last + 1
+        cur[key] = dts
+        pts = dts if pkt.pts is None else max(pkt.pts - base, dts)
+        pkt.dts, pkt.pts = dts, pts
+        pkt.stream = dst
+        out.mux(pkt)
+        return pkt.size
+
+    def _finish(self, cur):
+        if cur is None:
+            return
         try:
-            for fr in pkt.decode():
-                if fr.pts is not None:
-                    fr.pts -= self._base_a
-                for p in self._aout.encode(fr):
-                    self._out.mux(p)
-        except Exception:                      # un paquete de audio roto no corta la grabación
+            cur["out"].close()
+        except Exception:
             pass
-
-    # ---- sesión RTSP ----
-    def _session(self, cfg, root):
-        quality = QUALITY_SUB if cfg.get("rec_quality") == "sub" else QUALITY_MAIN
-        url = build_url(self.cam, quality, self.template)
-        self._set("conectando…", False)
-        inp = av.open(url, options={"rtsp_transport": "tcp", "analyzeduration": "2000000",
-                                    "fflags": "+genpts+discardcorrupt"},
-                      timeout=(OPEN_TIMEOUT, READ_TIMEOUT))
-        wrote = False
-        try:
-            vin = inp.streams.video[0]
-            ain = inp.streams.audio[0] if inp.streams.audio else None
-            seg_s = max(0.05, float(cfg.get("rec_segment_min", 10) or 10)) * 60
-            seg_start = None                   # segundos (marca de la cámara) del inicio del archivo
-            nbytes, t_rate = 0, time.monotonic()
-            streams = (vin, ain) if ain is not None else (vin,)
-            for pkt in inp.demux(*streams):
-                if self._halt.is_set():
-                    break
-                if pkt.dts is None or pkt.size == 0:
-                    continue
-                is_video = pkt.stream is vin or pkt.stream.index == vin.index
-                t = float(pkt.dts * pkt.time_base) if pkt.time_base else 0.0
-                if is_video and pkt.is_keyframe and (self._out is None or t - seg_start >= seg_s or t < seg_start):
-                    self._close_file()         # archivo nuevo, siempre desde un cuadro clave
-                    if not prepare_root(root) or not self.storage.can_write(root):
-                        return wrote
-                    self._open_file(root, vin, ain)
-                    seg_start = t
-                    self._set("grabando", True)
-                if self._out is None:
-                    continue                   # todavía no llegó el primer cuadro clave
-                if is_video:
-                    if self._base_v is None:
-                        self._base_v = pkt.dts
-                        self._base_a = (int(pkt.dts * vin.time_base / ain.time_base)
-                                        if ain is not None and ain.time_base else 0)
-                    base, dst = self._base_v, self._vout
-                else:
-                    if self._aout is None or self._base_a is None or pkt.dts < self._base_a:
-                        continue
-                    if self._a_pcm:
-                        self._mux_pcm(pkt)
-                        continue
-                    base, dst = self._base_a, self._aout
-                pkt.dts -= base
-                if pkt.pts is not None:
-                    pkt.pts -= base
-                pkt.stream = dst
-                self._out.mux(pkt)
-                wrote = True
-                nbytes += pkt.size
-                now = time.monotonic()
-                if now - t_rate >= 30:
-                    self.rate, nbytes, t_rate = nbytes / (now - t_rate), 0, now
-        finally:
-            self._close_file()
-            inp.close()
-        return wrote
+        with self.storage.lock:
+            self.storage.active.discard(cur["path"])
+        if self.path == cur["path"] and not self._open:
+            self.path = None
 
 
 class RecordingManager:
-    """Arranca/para los grabadores según la configuración. Lo usa la ventana principal."""
+    """Un grabador por cámara (según la configuración). La ventana se los pasa a los hilos de las cámaras."""
 
     def __init__(self, get_cfg, on_change=None):
         self.get_cfg = get_cfg
@@ -416,20 +468,20 @@ class RecordingManager:
         want = {c["id"]: c for c in cfg.get("cameras", []) if on and c.get("id") not in skip}
         for cid in list(self.recs):
             r = self.recs[cid]
-            if cid not in want or r.cam is not want[cid] or r.template != cfg["url_template"]:
+            if cid not in want or r.cam is not want[cid]:
                 r.stop()
                 del self.recs[cid]
                 self.on_change(cid, "")
         for cid, cam in want.items():
             if cid not in self.recs:
-                r = Recorder(cam, cfg["url_template"], self.get_cfg, self.storage,
+                r = Recorder(cam, self.get_cfg, self.storage,
                              on_status=lambda text, cid=cid: self.on_change(cid, text))
                 self.recs[cid] = r
                 r.start()
         self.storage.kick()
 
     def restart(self):
-        """Tras cambiar carpeta / calidad: corta los archivos actuales y empieza de nuevo."""
+        """Tras cambiar la carpeta: corta los archivos actuales y empieza de nuevo."""
         for r in self.recs.values():
             r.stop()
         self.recs = {}

@@ -9,7 +9,6 @@ from qt import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QF
 import recorder as R
 from security import open_path
 
-QUALITY = (("main", "HD de la cámara (máxima calidad, recomendado)"), ("sub", "Liviana (la de «Transmisión»)"))
 SEGMENTS = ((5, "5 minutos"), (10, "10 minutos"), (15, "15 minutos"), (30, "30 minutos"))
 SENS = (("baja", "Baja (solo golpes fuertes)"), ("media", "Media (recomendada)"), ("alta", "Alta (más avisos)"))
 
@@ -50,10 +49,6 @@ class RecordingDialog(QDialog):
         lrow.addWidget(self.limit)
         self.estimate = QLabel()
         self.estimate.setWordWrap(True)
-        self.quality = QComboBox()
-        for k, label in QUALITY:
-            self.quality.addItem(label, k)
-        self.quality.setCurrentIndex(max(0, self.quality.findData(self.cfg.get("rec_quality", "main"))))
         self.segment = QComboBox()
         for k, label in SEGMENTS:
             self.segment.addItem(label, k)
@@ -75,10 +70,12 @@ class RecordingDialog(QDialog):
         form.addRow("", self.disk_info)
         form.addRow("Espacio máximo", lrow)
         form.addRow("", self.estimate)
-        form.addRow("Calidad", self.quality)
         form.addRow("Un archivo cada", self.segment)
         form.addRow("Cámaras", self.cams)
-        hint = QLabel("Cuando las grabaciones llegan al espacio máximo se borra lo más viejo, y así siempre. "
+        hint = QLabel("Se graba lo mismo que llega para la vista en vivo, sin otra conexión a la cámara (así la "
+                      "vista no se traba): Transmisión en la cuadrícula y Convencional al maximizar. Para grabar "
+                      "siempre en HD, poné esa cámara en Convencional (clic derecho). "
+                      "Cuando las grabaciones llegan al espacio máximo se borra lo más viejo, y así siempre. "
                       "También se borra si al disco le queda menos de 1 GB. Los videos con alarmas se borran al final. "
                       "Si la carpeta está en un pendrive o disco externo y lo desconectás, se deja de grabar "
                       "(no llena el disco del sistema) y sigue sola al volver a conectarlo.")
@@ -203,10 +200,9 @@ class RecordingDialog(QDialog):
             return
         skip = [self.cams.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.cams.count())
                 if self.cams.item(i).checkState() != Qt.CheckState.Checked]
-        restart = (folder != cfg.get("rec_dir") or self.quality.currentData() != cfg.get("rec_quality", "main")
-                   or self.segment.currentData() != int(cfg.get("rec_segment_min", 10)))
+        restart = folder != cfg.get("rec_dir")
         cfg.update({"rec_enabled": self.enabled.isChecked(), "rec_dir": folder, "rec_limit_gb": self.limit.value(),
-                    "rec_quality": self.quality.currentData(), "rec_segment_min": self.segment.currentData(),
+                    "rec_segment_min": self.segment.currentData(),
                     "rec_skip": skip, "guard_enabled": self.guard_on.isChecked(),
                     "guard_sens": self.sens.currentData(), "guard_sound": self.sound.isChecked()})
         self.win.save()

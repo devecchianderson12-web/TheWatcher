@@ -209,21 +209,28 @@ class CameraWorker(threading.Thread):
         self.on_frame, self.on_status = on_frame, on_status
         q = cam.get("quality", QUALITY_SUB)
         self.quality = q if q in QUALITIES else QUALITY_SUB
-        self._stop = threading.Event()
+        self._halt = threading.Event()        # (no «_stop»: pisa el de Thread y rompe join)
         self._reload = threading.Event()
         self._paused = False
+        self._light = False                      # pausa por otra cámara maximizada: solo cuadros clave
         self.guard = None                        # alarma de sabotaje (guard.Guard); con ella la cámara se sigue
         self._guard_frame = None                 # analizando aunque esté en pausa (minimizada / otra maximizada)
+        self.rec = None                          # grabador (recorder.Recorder): graba los mismos paquetes
 
     # ---- control desde la UI (no bloqueante) ----
     def set_quality(self, quality):
         self.quality = quality
         self._reload.set()
 
-    def set_paused(self, paused):
-        self._paused = paused
-        if self.guard is None:                   # sin alarma, en pausa se cierra el stream (0 % CPU)
+    def set_paused(self, paused, light=False):
+        """light: pausa porque hay otra cámara maximizada; la alarma mira solo los cuadros clave (casi 0 % CPU)
+        para que la maximizada vaya fluida. Minimizada se analiza todo (no se dibuja nada)."""
+        self._paused, self._light = paused, light
+        if self.guard is None and self.rec is None:   # sin alarma ni grabación, en pausa se cierra (0 % CPU)
             self._reload.set()
+
+    def _idle(self):
+        return self._paused and self.guard is None and self.rec is None
 
     def snapshot(self, max_w=960):
         """Foto del último cuadro analizado (para la alarma). Se llama desde el hilo de la cámara."""
@@ -236,15 +243,15 @@ class CameraWorker(threading.Thread):
         return arr if arr.flags["C_CONTIGUOUS"] else np.ascontiguousarray(arr)
 
     def stop(self):
-        self._stop.set()
+        self._halt.set()
         self._reload.set()
 
     # ---- hilo ----
     def run(self):
         backoff = 1.0
-        while not self._stop.is_set():
-            if self._paused and self.guard is None:
-                self._stop.wait(0.2)
+        while not self._halt.is_set():
+            if self._idle():
+                self._halt.wait(0.2)
                 continue
             self._reload.clear()
             got, err = False, None
@@ -252,9 +259,9 @@ class CameraWorker(threading.Thread):
                 got = self._session(build_url(self.cam, self.quality, self.template))
             except Exception as e:
                 err = e
-            if self._stop.is_set():
+            if self._halt.is_set():
                 break
-            if self._reload.is_set() or (self._paused and self.guard is None):
+            if self._reload.is_set() or self._idle():
                 backoff = 1.0
                 continue
             if self.guard is not None:
@@ -285,25 +292,49 @@ class CameraWorker(threading.Thread):
             self.guard.reset()
         presenter = Presenter(self.on_frame)
         presenter.start()
+        rec = None                               # grabador al que se le están pasando los paquetes
         try:
             vs = container.streams.video[0]
+            aus = container.streams.audio[0] if container.streams.audio else None   # solo para grabar
             vs.codec_context.thread_count = 2 if sub else 0
             try:
                 rate = vs.average_rate or vs.guessed_rate
                 self.src_fps = float(rate) if rate else 0.0
             except Exception:
                 self.src_fps = 0.0
-            for packet in container.demux(vs):
-                if self._stop.is_set() or self._reload.is_set():
+            skipped = False                      # en pausa se saltearon cuadros: al volver se espera uno clave
+            for packet in container.demux(*((vs, aus) if aus is not None else (vs,))):
+                if self._halt.is_set() or self._reload.is_set():
                     break
+                if self.rec is not rec:          # se prendió / apagó la grabación de esta cámara
+                    if rec is not None:
+                        rec.end(self)
+                    rec = self.rec
+                    if rec is not None:
+                        rec.begin(self, vs, aus)
+                if packet.stream_index != vs.index:
+                    if rec is not None:
+                        rec.feed(self, packet, False)
+                    continue
+                if self._paused and (self.guard is None or (self._light and not packet.is_keyframe)):
+                    skipped = True               # no se decodifica: casi 0 % CPU (la grabación sigue igual)
+                    if rec is not None:
+                        rec.feed(self, packet, True)
+                    continue
+                if skipped:                      # vuelve a decodificar a mitad de un grupo: hasta el próximo
+                    skipped = False              # cuadro clave saldrían manchas, se esperan
+                    if not packet.is_keyframe:
+                        wait_key = wait_key or time.monotonic() + 4.0
                 try:
                     frames = packet.decode()
                 except _FFERR:
                     if hw_name and not got:      # la GPU no pudo: reintenta en CPU
                         self.use_hw = False
                         return False
+                    frames = ()
                     wait_key = wait_key or time.monotonic() + 4.0
-                    continue
+                if rec is not None:
+                    rec.feed(self, packet, True) # después de decodificar: el grabador lo usa en otro hilo
                 for frame in frames:
                     if getattr(frame, "is_corrupt", False):
                         wait_key = wait_key or time.monotonic() + 4.0
@@ -338,6 +369,8 @@ class CameraWorker(threading.Thread):
                         presenter.put(due, arr)  # lo muestra a su hora; la lectura sigue sin esperar
                     got = True
         finally:
+            if rec is not None:
+                rec.end(self)
             presenter.stop()
             container.close()
         return got

@@ -205,7 +205,7 @@ class Security(QObject):
         self.refresh_status()
 
     def attach(self):
-        """Pone (o saca) la alarma de sabotaje en cada cámara visible."""
+        """Pone (o saca) la alarma de sabotaje y el grabador en cada cámara visible."""
         cfg = self.win.cfg
         on = bool(cfg.get("guard_enabled", True))
         sens = cfg.get("guard_sens", "media")
@@ -215,9 +215,11 @@ class Security(QObject):
                 if wk.guard is None:
                     wk.guard = G.Guard(lambda kind, w=w: self._alarm_from_thread(w, kind), sens)
                 wk.guard.sensitivity = sens
-            elif wk.guard is not None:
+            else:
                 wk.guard = None
-                wk.set_paused(wk._paused)          # en pausa sin alarma: se vuelve a cerrar el stream
+            wk.rec = self.rec.recs.get(w.cam.get("id"))   # graba lo que ya llega: sin segunda conexión
+            if wk._idle():
+                wk.set_paused(wk._paused, wk._light)      # en pausa sin alarma ni grabación: se cierra el stream
             rec, text = self.rec.status(w.cam.get("id"))
             w.set_rec_state(rec, text)
 
@@ -225,6 +227,7 @@ class Security(QObject):
         self.timer.stop()
         for w in self.win.widgets:
             w.worker.guard = None
+            w.worker.rec = None
         self.rec.shutdown()
 
     # ---- grabación ----

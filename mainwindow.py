@@ -408,7 +408,8 @@ class MainWindow(QWidget):
 
     def _apply_pause(self):
         for w in self.widgets:
-            w.worker.set_paused(self._mini or (self.zoomed is not None and w is not self.zoomed))
+            other = self.zoomed is not None and w is not self.zoomed
+            w.worker.set_paused(self._mini or other, light=other and not self._mini)
 
     def changeEvent(self, e):
         if e.type() == QEvent.Type.WindowStateChange:
