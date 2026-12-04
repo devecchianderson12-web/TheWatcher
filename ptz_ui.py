@@ -237,36 +237,68 @@ def _arrow(c, a, r_tip, r_base, half):
     return tri
 
 
+PROFILES = {                                   # perfiles fijos (no se pueden borrar ni cambiar)
+    "original": ("Original", {"scale": 1.0, "opacity": 1.0, "pos": "tl", "dx": 0, "dy": 0}),
+    "compacto": ("Compacto (del alto de la etiqueta de FPS)",
+                 {"scale": 0.5, "opacity": 1.0, "pos": "label", "dx": 0, "dy": 0}),
+}
+POSITIONS = (("tl", "Debajo de la etiqueta"), ("label", "Al lado de la etiqueta"), ("tr", "Arriba a la derecha"),
+             ("bl", "Abajo a la izquierda"), ("br", "Abajo a la derecha"))
+
+
+def ptz_style(cfg):
+    """Aspecto de los controles (tamaño, opacidad, posición) según el perfil elegido."""
+    raw = cfg.get("ptz_style") or {}
+    prof = raw.get("profile", "original")
+    st = dict(PROFILES["original"][1])
+    if prof in PROFILES:
+        st.update(PROFILES[prof][1])
+    else:
+        prof = "custom"
+        for k in st:
+            if k in raw:
+                st[k] = raw[k]
+    try:
+        st["scale"] = min(1.6, max(0.5, float(st["scale"])))
+        st["opacity"] = min(1.0, max(0.2, float(st["opacity"])))
+        st["dx"], st["dy"] = int(st["dx"]), int(st["dy"])
+    except (TypeError, ValueError):
+        st = dict(PROFILES["original"][1])
+        prof = "original"
+    if st["pos"] not in dict(POSITIONS):
+        st["pos"] = "tl"
+    st["profile"] = prof
+    return st
+
+
 class PtzBubble(QWidget):
-    """Burbuja redondeada debajo del nombre de la cámara con dos botones: PTZ (despliega / esconde el joystick
-    con una animación corta) y estrella (abre el panel de posiciones guardadas).
-    Se dibuja en un pixmap que solo se rehace cuando cambia algo."""
-    PAD, BTN, PAD_D = 7, 30, 80
+    """Burbuja redondeada con dos botones: PTZ (despliega / esconde el joystick con una animación corta) y
+    estrella (abre el panel de posiciones guardadas). Tamaño, opacidad y lugar salen del perfil elegido en
+    Ajustes → Controles. Se dibuja en un pixmap que solo se rehace cuando cambia algo."""
     ANIM_MS = 150
     DIRS8 = ("right", "down-right", "down", "down-left", "left", "up-left", "up", "up-right")
-    W0 = PAD * 3 + BTN * 2                       # cerrada: solo los dos botones
-    H0 = PAD * 2 + BTN
-    W1 = max(W0, PAD * 2 + PAD_D)                # abierta: + joystick debajo
-    H1 = H0 + PAD_D + PAD
+    # medidas a escala 1 (perfil «Original»)
+    U_PAD, U_BTN, U_JOY = 7, 30, 80
 
-    def __init__(self, video):
+    def __init__(self, video, demo=False):
         super().__init__(video)
-        self.video, self.cam = video, video.cam
-        self.setFixedSize(self.W0, self.H0)
+        self.video, self.cam, self.demo = video, video.cam, demo
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._sig = _Signals()
         self._sig.error.connect(self._show_error)
         self._sig.saved.connect(self._on_saved)
-        self.worker = PtzWorker(self.cam, self._emit_error, self._emit_saved)
-        self._active, self._hover, self._btn_hover = None, None, None
+        self.worker = None if demo else PtzWorker(self.cam, self._emit_error, self._emit_saved)
+        if demo:                                           # vista previa de Ajustes: solo se mira
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._active, self._hover, self._btn_hover, self._inside = None, None, None, False
         self._pm, self._pm_key = None, None
         self._open, self._prog, self._eased = False, 0.0, 0.0   # joystick desplegado, avance de la animación
         self.anim = QVariantAnimation(self)
         self.anim.setDuration(self.ANIM_MS)
         self.anim.valueChanged.connect(self._anim_step)
         self.panel = PresetsPanel(self)
-        self.move(8, 36)                                   # justo debajo de la etiqueta (nombre · calidad · fps)
+        self.apply_style()
 
     def _emit_error(self, text):                           # hilo del PTZ
         try:
@@ -287,6 +319,41 @@ class PtzBubble(QWidget):
                 pr["token"] = token
         self.video.app.save()
         self._show_info(f"Posición {n} guardada")
+
+    # ---- aspecto (perfil) ----
+    def apply_style(self, style=None):
+        st = self.st = style or ptz_style(self.video.app.cfg)
+        s = self.s = st["scale"]
+        ps = self.ps = max(0.75, s)                        # el joystick nunca queda tan chico que no se pueda usar
+        self.W0, self.H0 = round((self.U_PAD * 3 + self.U_BTN * 2) * s), round((self.U_PAD * 2 + self.U_BTN) * s)
+        self.JOY = self.U_JOY * ps
+        gap = self.U_PAD * ps
+        self.W1 = max(self.W0, round(self.JOY + 2 * gap))
+        self.H1 = self.H0 + round(self.JOY + gap)
+        self.up = st["pos"] in ("bl", "br")               # abajo: el joystick se despliega hacia arriba
+        self.right = st["pos"] in ("tr", "br")            # a la derecha: crece hacia la izquierda
+        self._pm_key = None
+        self._anim_step(self._prog)
+
+    def place(self):
+        """Ubica la burbuja en la cámara según el perfil (y la mantiene adentro)."""
+        v, st = self.video, self.st
+        W, H, w, h = v.width(), v.height(), self.width(), self.height()
+        pos = st["pos"]
+        if pos == "label":
+            x, y = 8 + v.label_width() + 6, 8
+        elif pos == "tr":
+            x, y = W - w - 8, 8
+        elif pos == "bl":
+            x, y = 8, H - h - 8
+        elif pos == "br":
+            x, y = W - w - 8, H - h - 8
+        else:
+            x, y = 8, 36                                   # justo debajo de la etiqueta (nombre · calidad · fps)
+        x = max(0, min(int(x + st["dx"]), W - w))
+        y = max(0, min(int(y + st["dy"]), H - h))
+        if (x, y) != (self.x(), self.y()):
+            self.move(x, y)
 
     # ---- desplegar / esconder el joystick ----
     def set_pad_open(self, on, animate=True):
@@ -311,18 +378,28 @@ class PtzBubble(QWidget):
         e = _ease(self._prog) if self._open else 1 - _ease(1 - self._prog)
         self.setFixedSize(round(self.W0 + (self.W1 - self.W0) * e), round(self.H0 + (self.H1 - self.H0) * e))
         self._eased = e
+        self.place()                                       # crece desde su esquina, sin moverse de lugar
         self.raise_()
         self.update()
 
     # ---- geometría ----
+    def _row(self):
+        """Esquina de la fila de botones (arriba o abajo / izquierda o derecha según dónde esté la burbuja)."""
+        return (self.width() - self.W0 if self.right else 0, self.height() - self.H0 if self.up else 0)
+
     def _ptz_rect(self):
-        return QRectF(self.PAD, self.PAD, self.BTN, self.BTN)
+        x, y = self._row()
+        s = self.s
+        return QRectF(x + self.U_PAD * s, y + self.U_PAD * s, self.U_BTN * s, self.U_BTN * s)
 
     def _star_rect(self):
-        return QRectF(self.PAD * 2 + self.BTN, self.PAD, self.BTN, self.BTN)
+        return self._ptz_rect().translated((self.U_PAD + self.U_BTN) * self.s, 0)
 
     def _pad_rect(self):
-        return QRectF((self.W1 - self.PAD_D) / 2, self.H0, self.PAD_D, self.PAD_D)
+        d = self.JOY
+        x = (self.width() - self.W1 if self.right else 0) + (self.W1 - d) / 2
+        y = self.height() - self.H0 - d if self.up else self.H0
+        return QRectF(x, y, d, d)
 
     def _dir_at(self, pos):
         if not self._open or self._prog < 0.99:
@@ -330,7 +407,7 @@ class PtzBubble(QWidget):
         c = self._pad_rect().center()
         dx, dy = pos.x() - c.x(), pos.y() - c.y()
         dist = math.hypot(dx, dy)
-        if dist < 13 or dist > self.PAD_D / 2 + 4:          # centro muerto / fuera del círculo
+        if dist < 13 * self.ps or dist > self.JOY / 2 + 4:  # centro muerto / fuera del círculo
             return None
         ang = (math.degrees(math.atan2(dy, dx)) + 360 + 22.5) % 360
         return self.DIRS8[int(ang // 45) % 8]
@@ -355,19 +432,26 @@ class PtzBubble(QWidget):
 
     def _render(self, dpr):
         w, h = self.width(), self.height()
-        e = self._eased
+        e, s = self._eased, self.s
         pm = QPixmap(max(1, int(w * dpr)), max(1, int(h * dpr)))
         pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rad = 16 * s if s >= 0.75 else self.H0 / 2        # chica: pastilla, como la etiqueta de los FPS
+        rad = min(rad, h / 2, w / 2)
         shape = QPainterPath()
-        shape.addRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 16, 16)
+        shape.addRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), rad, rad)
         p.setPen(QPen(theme.qc(theme.BORDER), 1))
         p.setBrush(theme.qc(theme.PANEL, 225))
         p.drawPath(shape)                                                # la burbuja
 
-        r = self._ptz_rect()                                            # botón PTZ: mini joystick
+        rx, ry = self._row()                                            # botones, dibujados a escala 1
+        p.save()
+        p.translate(rx, ry)
+        p.scale(s, s)
+        u = self.U_PAD
+        r = QRectF(u, u, self.U_BTN, self.U_BTN)                        # botón PTZ: mini joystick
         self._round_btn(p, r, self._open, self._btn_hover == "ptz")
         c = r.center()
         ink = theme.qc("#ffffff" if self._open else theme.TEXT)
@@ -379,32 +463,36 @@ class PtzBubble(QWidget):
         for ang in (0, 90, 180, 270):
             p.drawPath(_arrow(c, math.radians(ang), 7.2, 4.0, 2.6))
         p.drawEllipse(c, 1.6, 1.6)
-
-        sr = self._star_rect()                                          # botón estrella
+        sr = r.translated(u + self.U_BTN, 0)                            # botón estrella
         self._round_btn(p, sr, self.panel.is_open(), self._btn_hover == "star")
         p.setPen(QPen(theme.qc(STAR_COLOR), 1.6))
         p.setBrush(theme.qc(STAR_COLOR) if self._presets() else Qt.BrushStyle.NoBrush)
         p.drawPath(_star_path(sr.center().x(), sr.center().y() + 0.5, 9.5, 4.0))
+        p.restore()
 
         if e > 0.01:                                                    # joystick (aparece creciendo)
             p.setClipPath(shape)
             pad = self._pad_rect()
-            c, R = pad.center(), self.PAD_D / 2
             p.save()
             p.setOpacity(min(1.0, e * 1.3))
-            s = 0.55 + 0.45 * e
-            p.translate(pad.center().x(), pad.top())
-            p.scale(s, s)
-            p.translate(-pad.center().x(), -pad.top())
+            g = 0.55 + 0.45 * e
+            ax, ay = pad.center().x(), (pad.bottom() if self.up else pad.top())
+            p.translate(ax, ay)
+            p.scale(g, g)
+            p.translate(-ax, -ay)
+            p.translate(pad.x(), pad.y())
+            p.scale(self.ps, self.ps)
+            D = self.U_JOY
+            box, c, R = QRectF(0, 0, D, D), QPointF(D / 2, D / 2), D / 2
             p.setPen(QPen(theme.qc(theme.BORDER), 1))
             p.setBrush(theme.qc(theme.RAISED))
-            p.drawEllipse(pad)
+            p.drawEllipse(box)
             lit = self._active or self._hover
             if lit:                                                     # sector encendido
                 i = self.DIRS8.index(lit)
                 wedge = QPainterPath()
                 wedge.moveTo(c)
-                wedge.arcTo(pad, -(i * 45) + 22.5, -45)
+                wedge.arcTo(box, -(i * 45) + 22.5, -45)
                 wedge.closeSubpath()
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(theme.qc(theme.ACCENT, 255 if self._active else 90))
@@ -433,11 +521,13 @@ class PtzBubble(QWidget):
 
     def paintEvent(self, ev):
         dpr = self.devicePixelRatioF()
-        key = (dpr, self.width(), self.height(), round(self._eased, 3), self._open, self._active,
-               self._hover, self._btn_hover, bool(self._presets()), self.panel.is_open())
+        key = (dpr, self.width(), self.height(), self.s, self.up, self.right, round(self._eased, 3), self._open,
+               self._active, self._hover, self._btn_hover, bool(self._presets()), self.panel.is_open())
         if key != self._pm_key:
             self._pm, self._pm_key = self._render(dpr), key
         p = QPainter(self)
+        busy = self._inside or self._open or self._active or self.panel.is_open()
+        p.setOpacity(1.0 if busy and not self.demo else self.st["opacity"])   # al usarlos se ven enteros
         p.drawPixmap(0, 0, self._pm)
 
     # ---- mouse (no llega a la cámara de abajo: no arrastra ni maximiza) ----
@@ -485,12 +575,12 @@ class PtzBubble(QWidget):
 
     def _quiet(self, seconds):
         """Mover la cámara a propósito no es un sabotaje: la alarma no mira por un rato."""
-        g = getattr(self.video.worker, "guard", None)
+        g = getattr(getattr(self.video, "worker", None), "guard", None)
         if g is not None:
             g.suppress(seconds)
 
     def _release(self):
-        if self._active:
+        if self._active and self.worker is not None:
             self._active = None
             self._quiet(6)
             self.worker.stop()
@@ -499,10 +589,14 @@ class PtzBubble(QWidget):
     def mouseDoubleClickEvent(self, e):
         e.accept()
 
+    def enterEvent(self, e):
+        self._inside = True
+        self.update()
+
     def leaveEvent(self, e):
-        if self._hover or self._btn_hover:
-            self._hover, self._btn_hover = None, None
-            self.update()
+        self._inside = False
+        self._hover, self._btn_hover = None, None
+        self.update()
 
     def hideEvent(self, e):                                 # si se oculta mientras se mueve, frena
         self._release()
@@ -578,7 +672,8 @@ class PtzBubble(QWidget):
         self._release()
         self.anim.stop()
         self.panel.anim.stop()
-        self.worker.quit()
+        if self.worker is not None:
+            self.worker.quit()
 
 
 class PresetsPanel(QWidget):
@@ -670,8 +765,9 @@ class PresetsPanel(QWidget):
         v, b = self.bubble.video, self.bubble
         w = min(max(240, v.width() // 2), v.width() - 16)
         h = min(max(180, v.height() // 2), v.height() - 16)
-        x = b.x()
-        y = b.y() + b.H0 + 6
+        row_y = b.y() + (b.height() - b.H0 if b.up else 0)            # fila de botones de la burbuja
+        x = b.x() + b.width() - w if b.right else b.x()
+        y = row_y - h - 6 if b.up else row_y + b.H0 + 6                # se abre hacia el lado con lugar
         x = max(8, min(x, v.width() - w - 8))
         y = max(8, min(y, v.height() - h - 8))
         return QRect(x, y, w, h)

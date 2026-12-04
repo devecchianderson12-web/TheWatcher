@@ -32,6 +32,7 @@ DEFAULTS = {
     "guard_enabled": True,        # alarma de sabotaje (golpe, tapada, movida, corte)
     "guard_sens": "media",        # baja | media | alta
     "guard_sound": True,
+    "ptz_style": {"profile": "original"},   # aspecto de los controles PTZ (Ajustes → Controles PTZ)
 }
 
 

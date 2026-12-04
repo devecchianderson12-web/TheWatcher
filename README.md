@@ -14,12 +14,18 @@ En **Releases → «The Watcher X.Y.Z»** (el marcado como *Latest*) están siem
 - **Linux (cualquier distribución):** `TheWatcher-Linux-x86_64.tar.gz` → descomprimir y ejecutar `./TheWatcher`, o `./install.sh` para el menú.
 
 ## Uso
-- **Barra inferior:** vistas *Cuadrícula / Destacada / Panorámica / Mi planilla*, estado de la grabación,
-  *Grabación*, *Buscar ONVIF*, *Buscar en red*, *Pantalla completa*, *Cámaras*.
+- **Barra inferior:** vistas *Cuadrícula / Destacada / Panorámica / Mi planilla*, estado de la grabación (clic:
+  sus ajustes), *Buscar ONVIF*, *Buscar en red*, *Pantalla completa*, *Cámaras* y el **engranaje de Ajustes**.
+- **Ajustes (engranaje):** todo en un solo lugar: *Vista* (ajuste de imagen, fluidez, HD al maximizar, FPS
+  reales, GPU), *Monitor de rendimiento*, *Controles PTZ*, *Grabación* y *Alarmas*. Lo del clic derecho sigue ahí.
+- **Controles PTZ en Ajustes:** vista previa de una cámara con los controles como se van a ver; perfiles fijos
+  *Original* (como venía) y *Compacto* (del alto de la etiqueta de los FPS, al lado de ella); tamaño, opacidad
+  en reposo, posición (debajo o al lado de la etiqueta, o en cualquier esquina) y ajuste fino horizontal y
+  vertical. Al mover algo se crea el perfil *Personalizado*; *Volver al original* deja todo como venía.
 - **Grabación continua (cíclica):** todas las cámaras graban siempre lo mismo que llega para la vista en vivo,
   copiando el video tal cual (sin recomprimir ni abrir otra conexión: no le quita fluidez a la vista en vivo,
   que es lo primero). Se graba en la calidad que se ve: *Transmisión* en la cuadrícula, *Convencional* al
-  maximizar o si se elige para esa cámara. Botón **Grabación** de la barra: carpeta (disco del sistema, pendrive
+  maximizar o si se elige para esa cámara. En **Ajustes → Grabación** (engranaje): carpeta (disco del sistema, pendrive
   o disco externo), **espacio máximo** (se calcula con el espacio del disco donde está la carpeta), minutos por
   archivo y qué cámaras graban. Al llegar al límite se borra
   lo más viejo, y así siempre; también si al disco le queda menos de 1 GB (o el 2 %). Los videos con alarmas se
@@ -28,7 +34,7 @@ En **Releases → «The Watcher X.Y.Z»** (el marcado como *Latest*) están siem
   Cada cámara que graba muestra un punto rojo en su etiqueta.
 - **Alarma de sabotaje:** detecta **golpes o sacudones**, cámara **tapada**, **desenfocada**, **movida o girada**
   después de un golpe y **corte de señal** justo después de un golpe. Aparece un cartel rojo con la foto del
-  momento, la cámara titila en rojo, suena un aviso y queda en la lista de alarmas (*Grabación → Últimas
+  momento, la cámara titila en rojo, suena un aviso y queda en la lista de alarmas (*Ajustes → Alarmas → Últimas
   alarmas*) con el video en el minuto exacto. Las personas que pasan, los cambios de luz y el paso día/noche no
   la disparan. Sensibilidad baja / media / alta. Las fotos quedan en `<carpeta>/alarmas`.
 - **Control PTZ** (clic derecho → *Control PTZ*): burbuja bajo la etiqueta de la cámara con dos botones. El de

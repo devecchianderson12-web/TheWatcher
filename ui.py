@@ -173,7 +173,7 @@ class VideoWidget(QWidget):
         self.worker.fit_mode = cfg.get("fit_mode", "stretch")
         self.worker.start()
         self.ptz = None                        # burbuja PTZ (joystick + posiciones guardadas)
-        self._rec, self._rec_tip = False, ""   # «● REC» en la etiqueta mientras se graba
+        self._rec = False                      # «● REC» en la etiqueta mientras se graba
         self._alarm_until = 0.0                # borde rojo titilando tras una alarma
         self._alarm_timer = QTimer(self)
         self._alarm_timer.setInterval(500)
@@ -242,9 +242,8 @@ class VideoWidget(QWidget):
             self.app.save()
 
     def set_rec_state(self, on, text=""):
-        if (on, text) != (self._rec, self._rec_tip):
-            self._rec, self._rec_tip = on, text
-            self.setToolTip("Grabación: " + text if text else "")
+        if on != self._rec:
+            self._rec = on
             self.update()
 
     def flash_alarm(self, seconds=30):
@@ -263,11 +262,25 @@ class VideoWidget(QWidget):
         """Si la cámara se ve muy chica para la burbuja, se oculta (vuelve al agrandarla)."""
         if self.ptz is not None:
             p = self.ptz
-            fits = self.width() >= p.W1 + 24 and self.height() >= p.y() + p.H0 + 12
+            fits = self.width() >= p.W0 + 16 and self.height() >= p.H0 + 44
             p.setVisible(fits)
             if fits:
+                p.place()
                 p.raise_()
                 p.relayout()
+
+    def apply_ptz_style(self):
+        """Ajustes → Controles cambió el perfil (tamaño, opacidad, posición)."""
+        if self.ptz is not None:
+            self.ptz.apply_style()
+            self._fit_ptz()
+
+    def label_width(self):
+        """Ancho (px) de la etiqueta «nombre · calidad · fps» de arriba a la izquierda."""
+        pm = self._label_pm
+        if pm is None:
+            return QFontMetrics(self._font).horizontalAdvance(f"{self.cam.get('name', 'Cámara')}  ·  {self.worker.quality}") + 20
+        return round(pm.width() / pm.devicePixelRatio())
 
     def shutdown(self):
         self._alarm_timer.stop()
@@ -460,7 +473,10 @@ class VideoWidget(QWidget):
             if show:
                 src = self.worker.src_fps
                 label += f"  ·  {self.fps_now:.0f}" + (f"/{src:.0f}" if src else "") + " fps"
+            old_w = self.label_width() if self._label_pm is not None else None
             self._label_key, self._label_pm = key, self._render_label(label, dpr, self._rec)
+            if self.ptz is not None and self.ptz.st["pos"] == "label" and old_w != self.label_width():
+                QTimer.singleShot(0, self._fit_ptz)            # los controles siguen a la etiqueta
         p.drawPixmap(8, 8, self._label_pm)
         W, H = self.width(), self.height()
         r = theme.TILE_RADIUS

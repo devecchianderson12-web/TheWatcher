@@ -183,6 +183,8 @@ class Security(QObject):
         self.last_event = None
         self.toast = AlarmToast(win, self._open_last_video, self._open_list)
         self.status_label = QLabel("")
+        self.status_label.setCursor(Qt.CursorShape.PointingHandCursor)       # clic: Ajustes → Grabación
+        self.status_label.mousePressEvent = lambda e: self.win.open_settings("grabacion")
         self.status_label.setStyleSheet(f"color: {theme.MUTED}; background: transparent; padding: 0 6px;")
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh_status)
@@ -330,7 +332,7 @@ class Security(QObject):
         open_path(e.get("file")) or open_path(e.get("snap"))
 
     def _open_list(self):
-        self.win.recording_settings(show_alarms=True)
+        self.win.open_settings("alarmas")
 
     def events(self):
         return list(reversed(R.read_events(self._alarm_dir())))

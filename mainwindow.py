@@ -1,8 +1,8 @@
 """The Watcher - ventana principal."""
 import os
 
-from qt import (QButtonGroup, QCursor, QEvent, qexec, QGridLayout, QHBoxLayout, QMessageBox, QPushButton, Qt,
-               QTimer, QVBoxLayout, QWidget)
+from qt import (QButtonGroup, QCursor, QEvent, qexec, QGridLayout, QHBoxLayout, QMessageBox, QPushButton, QSize,
+               Qt, QTimer, QVBoxLayout, QWidget)
 
 import config
 import layout as L
@@ -11,6 +11,7 @@ from camfps_dialog import CameraFpsDialog
 from discovery_dialogs import NetScanDialog, OnvifDialog
 from layout_editor import LayoutDialog
 from security import Security
+from settings_dialog import SettingsDialog, gear_icon
 from stream_manager import QUALITY_MAIN
 from ui import CamerasDialog, PerfBadge, VideoWidget, fill_perf_menu, perf_items
 from update_ui import Updater
@@ -101,7 +102,6 @@ class MainWindow(QWidget):
         h.addStretch(1)
         self._status_pos = h.count()              # acá va «● Grabando …»
         for label, tip, fn in (
-                ("Grabación", "Grabación continua, carpeta, espacio y alarmas", self.recording_settings),
                 ("Buscar ONVIF", "Busca dispositivos ONVIF (como VMS Lite)", lambda: self.discover("onvif")),
                 ("Buscar en red", "Escanea la red IPv4 buscando cámaras", lambda: self.discover("net")),
                 ("Pantalla completa", "Pantalla completa (F11)", self.toggle_fullscreen),
@@ -111,6 +111,15 @@ class MainWindow(QWidget):
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             b.clicked.connect(lambda _=False, f=fn: f())
             h.addWidget(b)
+        gear = QPushButton()                       # todos los ajustes del programa
+        gear.setIcon(gear_icon(18))
+        gear.setIconSize(QSize(18, 18))
+        gear.setToolTip("Ajustes: vista, monitor, controles PTZ, grabación y alarmas")
+        gear.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        gear.setCursor(Qt.CursorShape.PointingHandCursor)
+        gear.setStyleSheet("padding: 6px 10px;")
+        gear.clicked.connect(lambda: self.open_settings())
+        h.addWidget(gear)
         self._sync_modes()
 
     def _build_exit_button(self):
@@ -234,6 +243,25 @@ class MainWindow(QWidget):
     def camera_fps(self, cam):
         """FPS que codifica la cámara (por su protocolo nativo), hasta el máximo de cada una."""
         qexec(CameraFpsDialog(cam, self))
+
+    def set_fps_zoom(self, value):
+        self.cfg["fps_zoom"] = value
+        self.save()
+        if self.zoomed is not None:
+            self.zoomed.worker.fps = self._fps_zoom()
+
+    def set_hwaccel(self, on):
+        """Decodificar por GPU: se reconectan las cámaras para aplicarlo."""
+        self.cfg["hwaccel"] = bool(on)
+        self.save()
+        self.rebuild()
+
+    def set_ptz_style(self, raw):
+        """Aspecto de los controles PTZ (perfil, tamaño, opacidad, posición) en todas las cámaras."""
+        self.cfg["ptz_style"] = dict(raw)
+        self.save()
+        for w in self.widgets:
+            w.apply_ptz_style()
 
     def toggle_show_fps(self):
         self.cfg["show_fps"] = not self.cfg.get("show_fps", False)
@@ -429,9 +457,8 @@ class MainWindow(QWidget):
             elif self._fs:
                 self._set_fullscreen(False)
 
-    def recording_settings(self, show_alarms=False):
-        from rec_dialog import RecordingDialog
-        qexec(RecordingDialog(self, show_alarms))
+    def open_settings(self, section="vista"):
+        qexec(SettingsDialog(self, section))
 
     def closeEvent(self, e):
         if hasattr(self, "updater"):

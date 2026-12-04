@@ -1,10 +1,9 @@
-"""Ventana «Grabación y alarmas»: carpeta (disco, pendrive o disco externo), espacio máximo cíclico,
-calidad, qué cámaras graban, alarma de sabotaje y lista de alarmas."""
+"""Secciones «Grabación» y «Alarmas» de Ajustes: carpeta (disco, pendrive o disco externo), espacio máximo
+cíclico, qué cámaras graban, alarma de sabotaje y lista de alarmas."""
 import os
 
-from qt import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
-               QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSlider, QSpinBox, Qt,
-               QVBoxLayout)
+from qt import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSlider, QSpinBox, Qt)
 
 import recorder as R
 from security import open_path
@@ -17,11 +16,11 @@ def _gb(v):
     return f"{v / R.GB:,.1f} GB".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-class RecordingDialog(QDialog):
-    def __init__(self, win, show_alarms=False):
-        super().__init__(win)
-        self.win, self.cfg = win, win.cfg
-        self.setWindowTitle("Grabación y alarmas")
+class RecordingSettings:
+    """Arma los dos recuadros (rec_box y alarm_box) que Ajustes pone en sus secciones; apply() los guarda."""
+
+    def __init__(self, win, dlg):
+        self.win, self.cfg, self.dlg = win, win.cfg, dlg
         sec = win.security
 
         # ---- grabación ----
@@ -124,22 +123,12 @@ class RecordingDialog(QDialog):
         g_form.addRow("Últimas alarmas", self.events)
         g_form.addRow(erow)
         g_box.setLayout(g_form)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self._accept)
-        buttons.rejected.connect(self.reject)
-        root = QVBoxLayout(self)
-        root.addWidget(rec_box)
-        root.addWidget(g_box)
-        root.addWidget(buttons)
-        self.resize(640, 760)
+        self.rec_box, self.alarm_box = rec_box, g_box
         self._refresh_disk(float(self.cfg.get("rec_limit_gb", 0) or 0))
-        if show_alarms:
-            self.events.setFocus()
 
     # ---- carpeta y espacio ----
     def _pick(self):
-        path = QFileDialog.getExistingDirectory(self, "Carpeta donde guardar las grabaciones", self.folder.text())
+        path = QFileDialog.getExistingDirectory(self.dlg, "Carpeta donde guardar las grabaciones", self.folder.text())
         if path:
             if os.path.basename(os.path.normpath(path)).lower() != "thewatcher":
                 path = os.path.join(path, "TheWatcher")          # todo queda dentro de una subcarpeta propia
@@ -188,16 +177,17 @@ class RecordingDialog(QDialog):
         if not open_path(e.get(key)):
             other = "snap" if key == "file" else "file"
             if not open_path(e.get(other)):
-                QMessageBox.information(self, "The Watcher", "Ese archivo ya no existe (se borró por el límite de espacio).")
+                QMessageBox.information(self.dlg, "The Watcher", "Ese archivo ya no existe (se borró por el límite de espacio).")
 
     # ---- guardar ----
-    def _accept(self):
+    def apply(self):
+        """Guarda y aplica. False si la carpeta no sirve (se avisa y no se cierra Ajustes)."""
         cfg = self.cfg
         folder = self.folder.text().strip()
         if self.enabled.isChecked() and not R.prepare_root(folder, create=True):
-            QMessageBox.warning(self, "The Watcher", "No se puede grabar en esa carpeta. Elegí otra "
+            QMessageBox.warning(self.dlg, "The Watcher", "No se puede grabar en esa carpeta. Elegí otra "
                                                      "(¿está conectado el disco y tenés permiso para escribir?).")
-            return
+            return False
         skip = [self.cams.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.cams.count())
                 if self.cams.item(i).checkState() != Qt.CheckState.Checked]
         restart = folder != cfg.get("rec_dir")
@@ -207,4 +197,4 @@ class RecordingDialog(QDialog):
                     "guard_sens": self.sens.currentData(), "guard_sound": self.sound.isChecked()})
         self.win.save()
         self.win.security.apply(restart=restart)
-        self.accept()
+        return True

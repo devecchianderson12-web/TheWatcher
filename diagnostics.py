@@ -157,10 +157,27 @@ def _gui_check():
     assert not win.security.toast.grab().isNull()
     win.security.toast.hide()
     win.security.refresh_status()
-    from rec_dialog import RecordingDialog                # grabación: carpeta, espacio cíclico, alarmas
-    rd = RecordingDialog(win)
-    assert rd.limit.maximum() >= 1 and not rd.grab().isNull()
-    rd.reject()
+    from settings_dialog import SECTIONS, SettingsDialog  # Ajustes (engranaje): todas las secciones
+    rec_was, style_was = win.cfg.get("rec_enabled", True), win.cfg.get("ptz_style")
+    win.cfg["rec_enabled"] = False                        # el autodiagnóstico no crea carpetas de grabación
+    w.set_ptz(True, save=False)
+    sd = SettingsDialog(win)
+    for key, _label in SECTIONS:
+        sd.show_section(key)
+        assert not sd.grab().isNull()
+    assert sd.rec.limit.maximum() >= 1
+    sd.profile.setCurrentIndex(sd.profile.findData("compacto"))     # perfil «Compacto»: alto de la etiqueta
+    assert w.ptz.H0 == 22 and w.ptz.x() > 8 and w.ptz.y() == 8, (w.ptz.H0, w.ptz.pos())
+    sd.s_op.slider.setValue(50)                           # tocar un valor crea «Personalizado»
+    assert win.cfg["ptz_style"]["profile"] == "custom" and w.ptz.st["opacity"] == 0.5
+    sd.pos.setCurrentIndex(sd.pos.findData("br"))
+    assert w.ptz.up and w.ptz.right
+    sd.profile.setCurrentIndex(sd.profile.findData("original"))     # volver al original
+    assert w.ptz.H0 == 44 and (w.ptz.x(), w.ptz.y()) == (8, 36)
+    sd.reject()
+    w.set_ptz(False, save=False)
+    win.cfg["rec_enabled"], win.cfg["ptz_style"] = rec_was, style_was     # deja la configuración como estaba
+    win.save()
     for x in list(win.widgets):
         x.shutdown()
     win.security.shutdown()
