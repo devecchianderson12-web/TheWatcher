@@ -2,12 +2,12 @@
 Lo que también está en el clic derecho de una cámara se sigue pudiendo cambiar desde ahí."""
 import math
 
-from qt import (QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QIcon, QImage, QLabel, QListWidget,
-                QListWidgetItem, QPainter, QPainterPath, QPixmap, QPointF, QPushButton, QRect, QRectF, QScrollArea,
+from qt import (QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QIcon, qexec, QImage, QLabel, QLineEdit,
+                QListWidget, QListWidgetItem, QPainter, QPainterPath, QPixmap, QPointF, QPushButton, QRect, QRectF, QScrollArea,
                 QSize, QSlider, QStackedWidget, Qt, QVBoxLayout, QWidget)
 
 import theme
-from ptz_ui import POSITIONS, PROFILES, PtzBubble, ptz_style
+from ptz_ui import POSITIONS, PROFILES, USER, PtzBubble, ptz_style, user_profiles
 from rec_dialog import RecordingSettings
 from ui import FIT_OPTIONS, FPS_OPTIONS, NET_DIRS, NET_UNITS, PERF_INTERVALS, PERF_ITEMS, VideoWidget, perf_items
 
@@ -153,6 +153,53 @@ class PreviewTile(QWidget):
             p.drawPixmap(8, 8, self._label_pm)
 
 
+class ProfileNameDialog(QDialog):
+    """Pide el nombre de un perfil propio de los controles."""
+
+    def __init__(self, parent, name, existing):
+        super().__init__(parent)
+        self.setWindowTitle("Guardar perfil")
+        self.existing = existing
+        self.edit = QLineEdit(name)
+        self.edit.setMaxLength(40)
+        self.edit.setPlaceholderText("Nombre del perfil")
+        self.note = QLabel()
+        self.note.setObjectName("muted")
+        self.ok = QPushButton("Guardar")
+        self.ok.setDefault(True)
+        self.ok.clicked.connect(self.accept)
+        cancel = QPushButton("Cancelar")
+        cancel.clicked.connect(self.reject)
+        self.edit.textChanged.connect(self._check)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(cancel)
+        row.addWidget(self.ok)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Nombre:"))
+        lay.addWidget(self.edit)
+        lay.addWidget(self.note)
+        lay.addLayout(row)
+        self.setStyleSheet(STYLE)
+        self.setMinimumWidth(340)
+        self._check()
+
+    def name(self):
+        return " ".join(self.edit.text().split())
+
+    def _check(self):
+        n = self.name()
+        fixed = n.casefold() in {label.casefold() for label, _v in PROFILES.values()} | {"personalizado"}
+        self.ok.setEnabled(bool(n) and not fixed)
+        self.note.setText("Ese nombre es de un perfil fijo" if fixed else
+                          "Ya existe: se va a reemplazar" if n in self.existing else "")
+
+    @classmethod
+    def ask(cls, parent, name, existing):
+        d = cls(parent, name, existing)
+        return d.name() if qexec(d) and d.ok.isEnabled() else ""
+
+
 class SettingsDialog(QDialog):
     def __init__(self, win, section="vista"):
         super().__init__(win)
@@ -295,7 +342,6 @@ class SettingsDialog(QDialog):
 
     # ---- controles PTZ ----
     def _page_controls(self):
-        st = ptz_style(self.cfg)
         page = QWidget()
         lay = QVBoxLayout(page)
         top = QHBoxLayout()
@@ -307,7 +353,7 @@ class SettingsDialog(QDialog):
         self.prev_cam.currentIndexChanged.connect(lambda _i: self._load_preview())
         self.prev_open = QCheckBox("Ver el joystick desplegado")
         self.prev_open.toggled.connect(lambda on: self.preview.ptz.set_pad_open(on))
-        top.addWidget(QLabel("Vista previa"))
+        top.addWidget(QLabel("Cámara"))
         top.addWidget(self.prev_cam, 1)
         top.addWidget(self.prev_open)
         lay.addLayout(top)
@@ -315,28 +361,33 @@ class SettingsDialog(QDialog):
         lay.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignHCenter)
 
         form = QFormLayout()
+        self.all_cams = QCheckBox("Aplicar a todas las cámaras")
+        self.all_cams.setToolTip("Marcado: el ajuste es el mismo en todas. Desmarcado: solo para la cámara elegida.")
+        self.all_cams.toggled.connect(self._toggle_all)
+        form.addRow("Ajuste para", self.all_cams)
         prof_row = QHBoxLayout()
         self.profile = QComboBox()
-        for key, (label, _v) in PROFILES.items():
-            self.profile.addItem(label, key)
-        self.profile.addItem("Personalizado", "custom")
-        self.profile.setCurrentIndex(max(0, self.profile.findData(st["profile"])))
         self.profile.currentIndexChanged.connect(lambda _i: self._pick_profile(self.profile.currentData()))
+        self.save_prof = QPushButton("Guardar como perfil…")
+        self.save_prof.clicked.connect(self._save_profile)
+        self.del_prof = QPushButton("Borrar perfil")
+        self.del_prof.clicked.connect(self._delete_profile)
         reset = QPushButton("Volver al original")
         reset.setToolTip("Deja los controles como venían (perfil «Original»)")
         reset.clicked.connect(lambda: self.profile.setCurrentIndex(self.profile.findData("original")))
         prof_row.addWidget(self.profile, 1)
+        prof_row.addWidget(self.save_prof)
+        prof_row.addWidget(self.del_prof)
         prof_row.addWidget(reset)
         form.addRow("Perfil", prof_row)
-        self.s_size = _Slider(50, 160, st["scale"] * 100, lambda v: self._custom(), " %")
-        self.s_op = _Slider(20, 100, st["opacity"] * 100, lambda v: self._custom(), " %")
+        self.s_size = _Slider(50, 160, 100, lambda v: self._custom(), " %")
+        self.s_op = _Slider(20, 100, 100, lambda v: self._custom(), " %")
         self.pos = QComboBox()
         for k, label in POSITIONS:
             self.pos.addItem(label, k)
-        self.pos.setCurrentIndex(max(0, self.pos.findData(st["pos"])))
         self.pos.currentIndexChanged.connect(lambda _i: self._custom())
-        self.s_dx = _Slider(-200, 200, st["dx"], lambda v: self._custom(), " px")
-        self.s_dy = _Slider(-200, 200, st["dy"], lambda v: self._custom(), " px")
+        self.s_dx = _Slider(-200, 200, 0, lambda v: self._custom(), " px")
+        self.s_dy = _Slider(-200, 200, 0, lambda v: self._custom(), " px")
         form.addRow("Tamaño", self.s_size)
         form.addRow("Opacidad", self.s_op)
         form.addRow("Posición", self.pos)
@@ -345,7 +396,9 @@ class SettingsDialog(QDialog):
         lay.addLayout(form)
         lay.addWidget(self._hint("La opacidad es la de los controles en reposo: al pasar el mouse o usarlos se ven "
                                  "enteros. «Compacto» los deja del alto de la etiqueta donde se ven los FPS. "
-                                 "Los perfiles Original y Compacto no cambian: al mover algo se crea «Personalizado»."))
+                                 "Los perfiles no cambian al mover algo: se crea «Personalizado», que podés guardar "
+                                 "con el nombre que quieras. Con «Aplicar a todas las cámaras» desmarcado, el ajuste "
+                                 "queda solo para la cámara elegida."))
         cams_row = QHBoxLayout()
         cams_row.addWidget(QLabel("Mostrar en:"))
         for vw in self.win.widgets:
@@ -359,12 +412,41 @@ class SettingsDialog(QDialog):
         self._load_preview()
         return page
 
+    def _cam(self):
+        vw = self.prev_cam.currentData()
+        return vw.cam if vw is not None else None
+
     def _load_preview(self):
         vw = self.prev_cam.currentData()
         img = QImage(vw._img) if vw is not None and vw._img is not None else None
         cam = vw.cam if vw is not None else {"name": "Cámara"}
         self.preview.show_camera(cam, img, vw.worker.quality if vw is not None else "Transmisión")
         self.preview.ptz.set_pad_open(self.prev_open.isChecked(), animate=False)
+        self._sync()
+
+    def _sync(self):
+        """Muestra el ajuste de la cámara elegida (el suyo propio o el de todas)."""
+        cam = self._cam()
+        st = ptz_style(self.cfg, cam)
+        self.all_cams.blockSignals(True)
+        self.all_cams.setChecked(not (cam or {}).get("ptz_style"))
+        self.all_cams.setEnabled(cam is not None)
+        self.all_cams.blockSignals(False)
+        self._fill_profiles(st["profile"])
+        self._show_values(st)
+
+    def _fill_profiles(self, current):
+        self.profile.blockSignals(True)
+        self.profile.clear()
+        for key, (label, _v) in PROFILES.items():
+            self.profile.addItem(label, key)
+        for p in user_profiles(self.cfg):
+            self.profile.addItem(p["name"], USER + p["name"])
+        self.profile.addItem("Personalizado", "custom")
+        i = self.profile.findData(current)
+        self.profile.setCurrentIndex(i if i >= 0 else self.profile.findData("custom"))
+        self.profile.blockSignals(False)
+        self.del_prof.setEnabled(str(self.profile.currentData()).startswith(USER))
 
     def _values(self):
         return {"scale": self.s_size.value() / 100, "opacity": self.s_op.value() / 100,
@@ -379,23 +461,58 @@ class SettingsDialog(QDialog):
         self.s_dx.set_quiet(st["dx"])
         self.s_dy.set_quiet(st["dy"])
 
+    def _raw(self, key=None):
+        """Lo que se guarda: el perfil elegido con sus valores (si se borra un perfil propio, quedan los valores)."""
+        key = key or self.profile.currentData()
+        if key in PROFILES:
+            return {"profile": key}
+        return dict(self._values(), profile=key if str(key).startswith(USER) else "custom")
+
     def _pick_profile(self, key):
-        if key in PROFILES:                              # perfiles fijos: se cargan sus valores tal cual
-            self._apply_style({"profile": key})
-            self._show_values(ptz_style(self.cfg))
+        self.del_prof.setEnabled(str(key).startswith(USER))
+        if key in PROFILES or str(key).startswith(USER):   # perfiles: se cargan sus valores tal cual
+            mine = next((p for p in user_profiles(self.cfg) if USER + p["name"] == key), None)
+            self._apply_style(dict({k: v for k, v in mine.items() if k != "name"}, profile=key) if mine else {"profile": key})
+            self._show_values(ptz_style(self.cfg, self._cam()))
         else:
-            self._apply_style(dict(self._values(), profile="custom"))
+            self._apply_style(self._raw("custom"))
 
     def _custom(self):
-        """Se tocó un valor: pasa a «Personalizado» (los perfiles fijos no cambian nunca)."""
+        """Se tocó un valor: pasa a «Personalizado» (los perfiles guardados no cambian solos)."""
         self.profile.blockSignals(True)
         self.profile.setCurrentIndex(self.profile.findData("custom"))
         self.profile.blockSignals(False)
-        self._apply_style(dict(self._values(), profile="custom"))
+        self.del_prof.setEnabled(False)
+        self._apply_style(self._raw("custom"))
 
     def _apply_style(self, raw):
-        self.win.set_ptz_style(raw)
-        self.preview.ptz.apply_style(ptz_style(self.cfg))
+        cam = self._cam()
+        self.win.set_ptz_style(raw, None if self.all_cams.isChecked() else cam)
+        self.preview.ptz.apply_style(ptz_style(self.cfg, cam))
+
+    def _toggle_all(self, on):
+        """Marcado: lo que se ve en esta cámara pasa a todas. Desmarcado: esta cámara se queda con su copia."""
+        cam = self._cam()
+        if cam is not None:
+            self.win.set_ptz_style(self._raw(), None if on else cam)
+
+    def _save_profile(self):
+        current = self.profile.currentData()
+        name = ProfileNameDialog.ask(self, current[len(USER):] if str(current).startswith(USER) else "",
+                                     [p["name"] for p in user_profiles(self.cfg)])
+        if not name:
+            return
+        values = self._values()
+        self.win.save_ptz_profile(name, values)
+        self._fill_profiles(USER + name)
+        self._apply_style(dict(values, profile=USER + name))
+
+    def _delete_profile(self):
+        key = str(self.profile.currentData())
+        if key.startswith(USER):
+            self.win.delete_ptz_profile(key[len(USER):])    # quien lo usaba conserva los valores
+            self._sync()
+            self.preview.ptz.apply_style(ptz_style(self.cfg, self._cam()))
 
     # ---- cerrar ----
     def done(self, result):

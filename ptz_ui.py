@@ -246,18 +246,44 @@ POSITIONS = (("tl", "Debajo de la etiqueta"), ("label", "Al lado de la etiqueta"
              ("bl", "Abajo a la izquierda"), ("br", "Abajo a la derecha"))
 
 
-def ptz_style(cfg):
-    """Aspecto de los controles (tamaño, opacidad, posición) según el perfil elegido."""
-    raw = cfg.get("ptz_style") or {}
+USER = "user:"                                 # prefijo de los perfiles propios («user:Mi perfil»)
+STYLE_KEYS = ("scale", "opacity", "pos", "dx", "dy")
+
+
+def user_profiles(cfg):
+    """Perfiles guardados por el usuario: [{"name": ..., scale, opacity, pos, dx, dy}, ...]."""
+    return [p for p in cfg.get("ptz_profiles") or [] if isinstance(p, dict) and p.get("name")]
+
+
+def profile_label(cfg, key):
+    if key in PROFILES:
+        return PROFILES[key][0]
+    if key.startswith(USER):
+        return key[len(USER):]
+    return "Personalizado"
+
+
+def ptz_style(cfg, cam=None):
+    """Aspecto de los controles (tamaño, opacidad, posición). Cada cámara puede tener el suyo (cam["ptz_style"]);
+    si no, usa el general de Ajustes."""
+    raw = (cam or {}).get("ptz_style") or cfg.get("ptz_style") or {}
     prof = raw.get("profile", "original")
     st = dict(PROFILES["original"][1])
     if prof in PROFILES:
         st.update(PROFILES[prof][1])
     else:
-        prof = "custom"
-        for k in st:
-            if k in raw:
-                st[k] = raw[k]
+        src = raw
+        if prof.startswith(USER):
+            mine = next((p for p in user_profiles(cfg) if USER + p["name"] == prof), None)
+            if mine is not None:
+                src = mine
+            else:                                  # el perfil se borró: quedan sus valores como «Personalizado»
+                prof = "custom"
+        else:
+            prof = "custom"
+        for k in STYLE_KEYS:
+            if k in src:
+                st[k] = src[k]
     try:
         st["scale"] = min(1.6, max(0.5, float(st["scale"])))
         st["opacity"] = min(1.0, max(0.2, float(st["opacity"])))
@@ -322,7 +348,7 @@ class PtzBubble(QWidget):
 
     # ---- aspecto (perfil) ----
     def apply_style(self, style=None):
-        st = self.st = style or ptz_style(self.video.app.cfg)
+        st = self.st = style or ptz_style(self.video.app.cfg, self.cam)
         s = self.s = st["scale"]
         ps = self.ps = max(0.75, s)                        # el joystick nunca queda tan chico que no se pueda usar
         self.W0, self.H0 = round((self.U_PAD * 3 + self.U_BTN * 2) * s), round((self.U_PAD * 2 + self.U_BTN) * s)

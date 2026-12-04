@@ -157,8 +157,11 @@ def _gui_check():
     assert not win.security.toast.grab().isNull()
     win.security.toast.hide()
     win.security.refresh_status()
+    import settings_dialog
     from settings_dialog import SECTIONS, SettingsDialog  # Ajustes (engranaje): todas las secciones
     rec_was, style_was = win.cfg.get("rec_enabled", True), win.cfg.get("ptz_style")
+    profiles_was = list(win.cfg.get("ptz_profiles") or [])
+    cam_styles_was = [(c, c.get("ptz_style")) for c in win.cfg["cameras"]]
     win.cfg["rec_enabled"] = False                        # el autodiagnóstico no crea carpetas de grabación
     w.set_ptz(True, save=False)
     sd = SettingsDialog(win)
@@ -166,17 +169,43 @@ def _gui_check():
         sd.show_section(key)
         assert not sd.grab().isNull()
     assert sd.rec.limit.maximum() >= 1
+    sd.prev_cam.setCurrentIndex(sd.prev_cam.findData(w))
+    sd.all_cams.setChecked(True)
     sd.profile.setCurrentIndex(sd.profile.findData("compacto"))     # perfil «Compacto»: alto de la etiqueta
     assert w.ptz.H0 == 22 and w.ptz.x() > 8 and w.ptz.y() == 8, (w.ptz.H0, w.ptz.pos())
     sd.s_op.slider.setValue(50)                           # tocar un valor crea «Personalizado»
     assert win.cfg["ptz_style"]["profile"] == "custom" and w.ptz.st["opacity"] == 0.5
     sd.pos.setCurrentIndex(sd.pos.findData("br"))
     assert w.ptz.up and w.ptz.right
+    ask_was = settings_dialog.ProfileNameDialog.ask       # perfil propio con nombre (sin abrir la ventanita)
+    settings_dialog.ProfileNameDialog.ask = staticmethod(lambda *a: "Mío de prueba")
+    try:
+        sd._save_profile()
+    finally:
+        settings_dialog.ProfileNameDialog.ask = ask_was
+    assert sd.profile.currentData() == "user:Mío de prueba" and sd.del_prof.isEnabled()
+    assert win.cfg["ptz_style"]["profile"] == "user:Mío de prueba" and w.ptz.st["profile"] == "user:Mío de prueba"
+    sd.all_cams.setChecked(False)                         # solo esta cámara
+    sd.profile.setCurrentIndex(sd.profile.findData("compacto"))
+    assert w.cam["ptz_style"]["profile"] == "compacto" and win.cfg["ptz_style"]["profile"] == "user:Mío de prueba"
+    assert w.ptz.H0 == 22
+    sd.all_cams.setChecked(True)                          # lo de esta cámara pasa a todas
+    assert "ptz_style" not in w.cam and win.cfg["ptz_style"]["profile"] == "compacto"
+    sd.profile.setCurrentIndex(sd.profile.findData("user:Mío de prueba"))
+    assert w.ptz.st["opacity"] == 0.5 and w.ptz.up
+    sd._delete_profile()                                  # borrar: quedan sus valores como «Personalizado»
+    assert sd.profile.currentData() == "custom" and w.ptz.st["opacity"] == 0.5
+    assert not any(p["name"] == "Mío de prueba" for p in win.cfg["ptz_profiles"])
     sd.profile.setCurrentIndex(sd.profile.findData("original"))     # volver al original
     assert w.ptz.H0 == 44 and (w.ptz.x(), w.ptz.y()) == (8, 36)
     sd.reject()
     w.set_ptz(False, save=False)
     win.cfg["rec_enabled"], win.cfg["ptz_style"] = rec_was, style_was     # deja la configuración como estaba
+    win.cfg["ptz_profiles"] = profiles_was
+    for c, st in cam_styles_was:
+        c.pop("ptz_style", None)
+        if st:
+            c["ptz_style"] = st
     win.save()
     for x in list(win.widgets):
         x.shutdown()

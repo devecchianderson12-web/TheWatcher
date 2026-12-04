@@ -33,6 +33,7 @@ DEFAULTS = {
     "guard_sens": "media",        # baja | media | alta
     "guard_sound": True,
     "ptz_style": {"profile": "original"},   # aspecto de los controles PTZ (Ajustes → Controles PTZ)
+    "ptz_profiles": [],           # perfiles propios de los controles: [{"name", scale, opacity, pos, dx, dy}]
 }
 
 

@@ -256,9 +256,31 @@ class MainWindow(QWidget):
         self.save()
         self.rebuild()
 
-    def set_ptz_style(self, raw):
-        """Aspecto de los controles PTZ (perfil, tamaño, opacidad, posición) en todas las cámaras."""
-        self.cfg["ptz_style"] = dict(raw)
+    def set_ptz_style(self, raw, cam=None):
+        """Aspecto de los controles PTZ (perfil, tamaño, opacidad, posición).
+        cam=None: para todas las cámaras (se quitan los ajustes propios); si no, solo para esa cámara."""
+        if cam is None:
+            self.cfg["ptz_style"] = dict(raw)
+            for c in self.cfg["cameras"]:
+                c.pop("ptz_style", None)
+        else:
+            cam["ptz_style"] = dict(raw)
+        self.save()
+        for w in self.widgets:
+            if cam is None or w.cam is cam:
+                w.apply_ptz_style()
+
+    def save_ptz_profile(self, name, values):
+        """Guarda (o reemplaza) un perfil propio de controles con ese nombre."""
+        profiles = [p for p in self.cfg.get("ptz_profiles") or [] if p.get("name") != name]
+        profiles.append(dict(values, name=name))
+        self.cfg["ptz_profiles"] = profiles
+        self.save()
+        for w in self.widgets:                    # quien lo usa ve los valores nuevos
+            w.apply_ptz_style()
+
+    def delete_ptz_profile(self, name):
+        self.cfg["ptz_profiles"] = [p for p in self.cfg.get("ptz_profiles") or [] if p.get("name") != name]
         self.save()
         for w in self.widgets:
             w.apply_ptz_style()

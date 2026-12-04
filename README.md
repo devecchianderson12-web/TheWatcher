@@ -22,6 +22,9 @@ En **Releases → «The Watcher X.Y.Z»** (el marcado como *Latest*) están siem
   *Original* (como venía) y *Compacto* (del alto de la etiqueta de los FPS, al lado de ella); tamaño, opacidad
   en reposo, posición (debajo o al lado de la etiqueta, o en cualquier esquina) y ajuste fino horizontal y
   vertical. Al mover algo se crea el perfil *Personalizado*; *Volver al original* deja todo como venía.
+- **Perfiles propios:** *Guardar como perfil…* guarda el ajuste con el nombre que quieras (aparece en la lista
+  de perfiles; *Borrar perfil* lo quita). *Aplicar a todas las cámaras* marcado: el ajuste vale para todas;
+  desmarcado: queda solo para la cámara elegida arriba, y al volver a marcarlo lo de esa cámara pasa a todas.
 - **Grabación continua (cíclica):** todas las cámaras graban siempre lo mismo que llega para la vista en vivo,
   copiando el video tal cual (sin recomprimir ni abrir otra conexión: no le quita fluidez a la vista en vivo,
   que es lo primero). Se graba en la calidad que se ve: *Transmisión* en la cuadrícula, *Convencional* al
