@@ -403,6 +403,7 @@ class VideoWidget(QWidget):
         ptz.setCheckable(True)
         ptz.setChecked(self.ptz is not None)
         ptz.triggered.connect(lambda on=False: self.set_ptz(on))
+        menu.addAction("Ver grabaciones de esta cámara", lambda: self.app.security.play_camera(self.cam))
         fill_perf_menu(menu.addMenu("Monitor de rendimiento"), self.app)
         menu.addSeparator()
         if self.app.cfg.get("layout_mode") in ("focus", "pano"):

@@ -42,17 +42,17 @@ def _qt_help(err):
             f"Detalle técnico:\n{err}")
 
 
-def _run_gui():
+def make_app(app_id="TheWatcher.Viewer"):
+    """QApplication con lo que necesitan la ventana principal y el reproductor."""
     if sys.platform == "win32":                # el icono propio también en la barra de tareas
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("TheWatcher.Viewer")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
         except Exception:
             pass
     try:
         import config
-        from qt import QT_VERSION, QApplication, QIcon, Qt, qexec
-        from mainwindow import MainWindow
+        from qt import QT_VERSION, QApplication, QIcon, Qt
     except ImportError as e:
         _fatal(_qt_help(e))
     if QT_VERSION == 5:                        # Qt5 pide el escalado HiDPI de forma explícita
@@ -66,6 +66,16 @@ def _run_gui():
         except Exception:
             pass
     app.setWindowIcon(QIcon(config.resource_path("assets/watcher.png")))
+    return app
+
+
+def _run_gui():
+    app = make_app()
+    try:
+        from qt import qexec
+        from mainwindow import MainWindow
+    except ImportError as e:
+        _fatal(_qt_help(e))
     win = MainWindow()
     win.resize(1280, 760)
     win.show()
@@ -79,6 +89,9 @@ def main():
         out = args[i + 1] if len(args) > i + 1 else "selftest.txt"
         import diagnostics
         sys.exit(diagnostics.selftest(out))
+    if "--play" in args:                       # reproductor de grabaciones (proceso aparte, prioridad baja)
+        import player
+        sys.exit(player.run(args, make_app))
     if "--diagnose" in args:                   # informe en ventana (acceso directo del instalador)
         import diagnostics
         sys.exit(diagnostics.show_report())

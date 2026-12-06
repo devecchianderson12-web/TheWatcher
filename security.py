@@ -327,9 +327,34 @@ class Security(QObject):
         except Exception:
             pass
 
+    # ---- reproductor propio (proceso aparte) ----
+    def play(self, path="", start=0.0):
+        import player
+        root = self.win.cfg.get("rec_dir") or R.default_dir()
+        return player.launch(path, start, root, self._alarm_dir())
+
+    def play_event(self, e):
+        """Abre el video de una alarma unos segundos antes del momento en que saltó."""
+        import player
+        f = (e or {}).get("file")
+        if not f or not os.path.exists(f):
+            return False
+        try:
+            offset = float(e.get("offset", 0))
+        except (TypeError, ValueError):
+            offset = 0.0
+        return self.play(f, max(0.0, offset - player.PREROLL))
+
+    def play_camera(self, cam):
+        """La grabación más reciente de esa cámara (o la lista, si todavía no hay)."""
+        import player
+        root = self.win.cfg.get("rec_dir") or R.default_dir()
+        files = player.files_in(os.path.join(root, R.safe_name(cam.get("name"))))
+        return self.play(files[-1] if files else "")
+
     def _open_last_video(self):
         e = self.last_event or {}
-        open_path(e.get("file")) or open_path(e.get("snap"))
+        self.play_event(e) or open_path(e.get("snap"))
 
     def _open_list(self):
         self.win.open_settings("alarmas")

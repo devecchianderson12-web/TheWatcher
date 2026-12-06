@@ -32,10 +32,14 @@ class RecordingSettings:
         pick.clicked.connect(self._pick)
         open_b = QPushButton("Abrir")
         open_b.clicked.connect(lambda: open_path(self.folder.text()))
+        play_b = QPushButton("Ver grabaciones")
+        play_b.setToolTip("Abre el reproductor de The Watcher con la lista de grabaciones")
+        play_b.clicked.connect(lambda: win.security.play())
         frow = QHBoxLayout()
         frow.addWidget(self.folder, 1)
         frow.addWidget(pick)
         frow.addWidget(open_b)
+        frow.addWidget(play_b)
         self.disk_info = QLabel()
         self.disk_info.setWordWrap(True)
         self.limit = QSpinBox()
@@ -174,9 +178,10 @@ class RecordingSettings:
         e = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         if not isinstance(e, dict):
             return
-        if not open_path(e.get(key)):
-            other = "snap" if key == "file" else "file"
-            if not open_path(e.get(other)):
+        opened = self.win.security.play_event(e) if key == "file" else open_path(e.get(key))
+        if not opened:
+            opened = open_path(e.get("snap")) if key == "file" else self.win.security.play_event(e)
+            if not opened:
                 QMessageBox.information(self.dlg, "The Watcher", "Ese archivo ya no existe (se borró por el límite de espacio).")
 
     # ---- guardar ----

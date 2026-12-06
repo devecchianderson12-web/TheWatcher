@@ -207,10 +207,69 @@ def _gui_check():
         if st:
             c["ptz_style"] = st
     win.save()
+    _player_check(app)
     for x in list(win.widgets):
         x.shutdown()
     win.security.shutdown()
     return "OK (Qt %s)" % qt.QT_VERSION_STR
+
+
+def _player_check(app):
+    """Reproductor de grabaciones: abre un video corto (con sonido), reproduce, salta, cambia velocidad y calidad."""
+    import shutil
+    import tempfile
+    import av
+    import numpy as np
+    import player
+    root = tempfile.mkdtemp(prefix="tw_player_")
+    try:
+        folder = os.path.join(root, "Cam", "2026-01-01")
+        os.makedirs(folder)
+        path = os.path.join(folder, "10-00-00.mkv")
+        out = av.open(path, "w")
+        vs = out.add_stream("mpeg4", rate=15)
+        vs.width, vs.height, vs.pix_fmt = 320, 240, "yuv420p"
+        aus = out.add_stream("pcm_s16le", rate=8000)
+        aus.layout = "mono"
+        for i in range(60):                                   # 4 s
+            img = np.full((240, 320, 3), (i * 4) % 256, np.uint8)
+            fr = av.VideoFrame.from_ndarray(img, format="rgb24")
+            fr.pts = i
+            for pk in vs.encode(fr):
+                out.mux(pk)
+            af = av.AudioFrame.from_ndarray(np.zeros((1, 533), np.int16), format="s16", layout="mono")
+            af.sample_rate, af.pts = 8000, i * 533
+            for pk in aus.encode(af):
+                out.mux(pk)
+        for st in (vs, aus):
+            for pk in st.encode():
+                out.mux(pk)
+        out.close()
+        pl = player.Player("", 0, root, root)
+        pl.muted = True
+        pl.open(path, 1.0)
+        t_end = time.monotonic() + 3
+        while time.monotonic() < t_end and (pl.stage.img is None or pl.cur_t < 1.6):
+            app.processEvents()
+            time.sleep(0.005)
+        assert pl.stage.img is not None and pl.duration() > 3 and pl.dec.rate == 8000, (pl.cur_t, pl.duration())
+        assert pl.cur_t >= 1.6, pl.cur_t                       # avanza solo
+        pl.set_speed(4.0)
+        pl.seek_to(0.5)
+        pl.set_quality(-1)
+        t_end = time.monotonic() + 3
+        while time.monotonic() < t_end and pl.cur_t < 2.5:
+            app.processEvents()
+            time.sleep(0.005)
+        assert pl.cur_t >= 2.5 and pl.stage.img.height() == 240, pl.cur_t
+        assert not pl.grab().isNull()
+        pl.tick.stop()
+        pl._close_media()                                     # sin closeEvent: no pisa las preferencias reales
+        pl.hide()
+        pl.deleteLater()
+        app.processEvents()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def report(deep=False):

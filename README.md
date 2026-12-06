@@ -25,6 +25,14 @@ En **Releases → «The Watcher X.Y.Z»** (el marcado como *Latest*) están siem
 - **Perfiles propios:** *Guardar como perfil…* guarda el ajuste con el nombre que quieras (aparece en la lista
   de perfiles; *Borrar perfil* lo quita). *Aplicar a todas las cámaras* marcado: el ajuste vale para todas;
   desmarcado: queda solo para la cámara elegida arriba, y al volver a marcarlo lo de esa cámara pasa a todas.
+- **Reproductor propio de las grabaciones:** «Ver video» del aviso de alarma (empieza unos segundos antes),
+  *Ajustes → Grabación → Ver grabaciones*, la lista de *Alarmas* o clic derecho en una cámara → *Ver grabaciones
+  de esta cámara*. Corre en un proceso aparte con prioridad baja, así la vista en vivo no se traba. Tiene línea de
+  tiempo con vista previa y marcas rojas en las alarmas, ±10 s, velocidad de 0,25x a 4x (con sonido), calidad
+  (Automática, Original, 1080p…360p), volumen, pantalla completa, cuadro a cuadro, foto (carpeta *capturas*),
+  video anterior/siguiente, reproducción continua, lista de grabaciones por cámara y día, y fecha y hora reales
+  de lo que se ve. También sigue el archivo que se está grabando. Atajos: espacio/K, J/L, ←/→, ↑/↓, M, F, «,» «.»,
+  Shift+«,»/«.», 0–9, S, G.
 - **Grabación continua (cíclica):** todas las cámaras graban siempre lo mismo que llega para la vista en vivo,
   copiando el video tal cual (sin recomprimir ni abrir otra conexión: no le quita fluidez a la vista en vivo,
   que es lo primero). Se graba en la calidad que se ve: *Transmisión* en la cuadrícula, *Convencional* al

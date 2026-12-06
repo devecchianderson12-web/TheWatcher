@@ -47,6 +47,7 @@ if QT_VERSION == 5:
     QDialogButtonBox = _Scoped(QDialogButtonBox)
     QPainter = _Scoped(QPainter)
     QPalette = _Scoped(QPalette)
+    QTreeWidgetItem = _Scoped(QTreeWidgetItem)
 
 
 def event_pos(e):
