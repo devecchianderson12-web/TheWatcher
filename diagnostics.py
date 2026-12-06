@@ -56,6 +56,7 @@ def _gui_check():
     from ui import CamerasDialog
 
     app = qt.QApplication.instance() or qt.QApplication([])
+    _player_check(app)                                    # antes de la ventana: sin cámaras abriría «Cámaras»
     win = MainWindow()
     cam = {"id": "t1", "name": "Prueba", "ip": "127.0.0.1", "port": 554, "user": "a",
            "password": "", "channel": 1}
@@ -207,7 +208,6 @@ def _gui_check():
         if st:
             c["ptz_style"] = st
     win.save()
-    _player_check(app)
     for x in list(win.widgets):
         x.shutdown()
     win.security.shutdown()
