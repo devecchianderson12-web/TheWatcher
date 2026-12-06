@@ -38,6 +38,7 @@ class _Bridge(QObject):
     progress = pyqtSignal(int, int)
     downloaded = pyqtSignal(str)
     failed = pyqtSignal(str)
+    checked = pyqtSignal(object, str)     # búsqueda pedida a mano: (info o None, error)
 
 
 class UpdateToast(QWidget):
@@ -153,6 +154,8 @@ class Updater(QObject):
         self.b.progress.connect(self._on_progress)
         self.b.downloaded.connect(self._on_downloaded)
         self.b.failed.connect(self._on_failed)
+        self.b.checked.connect(self._on_checked)
+        self._manual_cb = None
         self.info = None
         self.busy = False                     # chequeando, descargando o instalando
         self.working = False                  # descargando o instalando (el cartel no se puede cerrar)
@@ -197,6 +200,41 @@ class Updater(QObject):
             except RuntimeError:
                 pass
         threading.Thread(target=run, daemon=True).start()
+
+    def check_manual(self, done):
+        """Botón «Buscar actualizaciones» de Ajustes. done(info, error) se llama en la ventana al terminar."""
+        self._manual_cb = done
+        if self.working:                      # ya se está actualizando
+            self.b.checked.emit(self.info, "")
+            return
+
+        def run():
+            try:
+                info, err = updater.check(), ""
+            except updater.UpdateError as e:
+                info, err = None, str(e)
+            except Exception as e:
+                info, err = None, type(e).__name__
+            try:
+                self.b.checked.emit(info, err)
+            except RuntimeError:
+                pass
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_checked(self, info, err):
+        cb, self._manual_cb = self._manual_cb, None
+        if info and not self.working:
+            self.info = info
+            self._show_offer()                # el mismo cartel de siempre, con «Actualizar»
+        if cb is not None:
+            try:
+                cb(info, err)
+            except RuntimeError:              # se cerró Ajustes antes de terminar
+                pass
+
+    def update_now(self):
+        """«Actualizar ahora» desde Ajustes (lo mismo que el botón del cartel)."""
+        self._on_go()
 
     def _on_found(self, info):
         self.busy = False

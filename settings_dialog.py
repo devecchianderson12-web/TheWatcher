@@ -12,7 +12,9 @@ from rec_dialog import RecordingSettings
 from ui import FIT_OPTIONS, FPS_OPTIONS, NET_DIRS, NET_UNITS, PERF_INTERVALS, PERF_ITEMS, VideoWidget, perf_items
 
 SECTIONS = (("vista", "Vista"), ("monitor", "Monitor de rendimiento"), ("controles", "Controles PTZ"),
-            ("grabacion", "Grabación"), ("alarmas", "Alarmas"))
+            ("grabacion", "Grabación"), ("alarmas", "Alarmas"), ("actualizaciones", "Actualizaciones"))
+KINDS = {"win-setup": "Windows (instalador)", "win-portable": "Windows (portable)", "deb": "Linux (.deb)",
+         "tar": "Linux (.tar.gz)"}
 ZOOM_FPS = ((15, "15 fps"), (20, "20 fps"), (25, "25 fps (recomendado)"), (30, "30 fps"),
             (0, "Todos los fotogramas"))
 
@@ -214,7 +216,7 @@ class SettingsDialog(QDialog):
         self._keys = []
         builders = {"vista": self._page_view, "monitor": self._page_monitor, "controles": self._page_controls,
                     "grabacion": lambda: self._wrap(self.rec.rec_box),
-                    "alarmas": lambda: self._wrap(self.rec.alarm_box)}
+                    "alarmas": lambda: self._wrap(self.rec.alarm_box), "actualizaciones": self._page_updates}
         for key, label in SECTIONS:
             item = QListWidgetItem(label)
             item.setSizeHint(QSize(0, 38))
@@ -513,6 +515,57 @@ class SettingsDialog(QDialog):
             self.win.delete_ptz_profile(key[len(USER):])    # quien lo usaba conserva los valores
             self._sync()
             self.preview.ptz.apply_style(ptz_style(self.cfg, self._cam()))
+
+    # ---- actualizaciones ----
+    def _page_updates(self):
+        import updater
+        page = QWidget()
+        form = QFormLayout(page)
+        form.addRow("Versión instalada", QLabel(updater.VERSION))
+        k = updater.kind()
+        form.addRow("Instalación", QLabel(KINDS.get(k, "Desde el código fuente (no se actualiza sola)")))
+        row = QHBoxLayout()
+        self.upd_check = QPushButton("Buscar actualizaciones")
+        self.upd_check.clicked.connect(self._check_updates)
+        self.upd_go = QPushButton("Actualizar ahora")
+        self.upd_go.setDefault(False)
+        self.upd_go.clicked.connect(self._update_now)
+        self.upd_go.hide()
+        row.addWidget(self.upd_check)
+        row.addWidget(self.upd_go)
+        row.addStretch(1)
+        form.addRow(row)
+        self.upd_status = QLabel("")
+        self.upd_status.setWordWrap(True)
+        form.addRow(self.upd_status)
+        form.addRow(self._hint("The Watcher también busca solo al abrirse y cada 3 horas; si hay una versión nueva "
+                               "aparece el cartel abajo a la derecha. Al actualizar se cierra y se vuelve a abrir "
+                               "solo, con la misma configuración y cámaras."))
+        if k is None:
+            self.upd_check.setEnabled(False)
+            self.upd_status.setText("Esta copia corre desde el código: se actualiza con git o bajando el Release.")
+        return page
+
+    def _check_updates(self):
+        self.upd_check.setEnabled(False)
+        self.upd_go.hide()
+        self.upd_status.setText("Buscando…")
+        self.win.updater.check_manual(self._updates_result)
+
+    def _updates_result(self, info, err):
+        import updater
+        self.upd_check.setEnabled(True)
+        if err:
+            self.upd_status.setText(f"No se pudo buscar: {err}. ¿Hay Internet? Probá de nuevo en un rato.")
+        elif info:
+            self.upd_status.setText(f"Hay una versión nueva: {info['version']} (tenés la {updater.VERSION}).")
+            self.upd_go.show()
+        else:
+            self.upd_status.setText(f"Ya tenés la última versión ({updater.VERSION}).")
+
+    def _update_now(self):
+        self.win.updater.update_now()            # el progreso se ve en el cartel de abajo a la derecha
+        self.accept()
 
     # ---- cerrar ----
     def done(self, result):

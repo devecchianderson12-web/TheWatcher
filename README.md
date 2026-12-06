@@ -25,6 +25,8 @@ En **Releases → «The Watcher X.Y.Z»** (el marcado como *Latest*) están siem
 - **Perfiles propios:** *Guardar como perfil…* guarda el ajuste con el nombre que quieras (aparece en la lista
   de perfiles; *Borrar perfil* lo quita). *Aplicar a todas las cámaras* marcado: el ajuste vale para todas;
   desmarcado: queda solo para la cámara elegida arriba, y al volver a marcarlo lo de esa cámara pasa a todas.
+- **Buscar actualizaciones:** *Ajustes → Actualizaciones* muestra la versión instalada y el botón *Buscar
+  actualizaciones*; si hay una nueva aparece *Actualizar ahora* (además del cartel automático de siempre).
 - **Reproductor propio de las grabaciones:** «Ver video» del aviso de alarma (empieza unos segundos antes),
   *Ajustes → Grabación → Ver grabaciones*, la lista de *Alarmas* o clic derecho en una cámara → *Ver grabaciones
   de esta cámara*. Corre en un proceso aparte con prioridad baja, así la vista en vivo no se traba. Tiene línea de
