@@ -122,8 +122,10 @@ def _gui_check():
         assert not dlg.grab().isNull()
         dlg._stop.set() if hasattr(dlg, "_stop") else None
     fd = CameraFpsDialog(cam)                             # Desbloquear FPS: 15 fijos y se guarda el candado
-    fd._on_done({"streams": [{"label": "Convencional", "fps": 15}, {"label": "Transmisión", "fps": 15}]}, None)
-    assert cam.pop("cam_lock") == {"fps": {"MainFormat": 15, "ExtraFormat": 15}, "low_lux": False}
+    fd.fmt.setCurrentIndex(fd.fmt.findData("NTSC"))
+    fd._on_done({"streams": [{"label": "Convencional", "fps": 15}, {"label": "Transmisión", "fps": 15}],
+                 "rebooted": True}, None)
+    assert cam.pop("cam_lock") == {"fps": {"MainFormat": 15, "ExtraFormat": 15}, "low_lux": False, "format": "NTSC"}
     for k in ("ctrl_user", "ctrl_password"):
         cam.pop(k, None)
     assert not fd.grab().isNull()

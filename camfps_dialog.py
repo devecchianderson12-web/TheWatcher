@@ -3,7 +3,7 @@ fijos (también de noche: apaga el modo poca luz, que baja los FPS). Queda guard
 vuelve a aplicar si la cámara se restablece de fábrica (fpsunlock.Guardian)."""
 import threading
 
-from qt import (pyqtSignal, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QObject, QSpinBox,
+from qt import (pyqtSignal, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QObject, QSpinBox,
                 QTimer, QVBoxLayout)
 
 import camctl
@@ -35,6 +35,13 @@ class CameraFpsDialog(QDialog):
         form.addRow("Usuario (iCSee)", self.user)
         form.addRow("Contraseña (iCSee)", self.password)
         form.addRow("Puerto", self.port)
+        self.fmt = QComboBox()
+        self.fmt.addItem("Sin cambiar", "")
+        self.fmt.addItem("NTSC (hasta 30 fps)", "NTSC")
+        self.fmt.addItem("PAL (hasta 25 fps)", "PAL")
+        self.fmt.setCurrentIndex(max(0, self.fmt.findData((cam.get("cam_lock") or {}).get("format", ""))))
+        self.fmt.setToolTip("Si cambia, la cámara se reinicia (≈1 minuto sin imagen)")
+        form.addRow("Formato de video", self.fmt)
 
         self.status = QLabel(f"Ingresá el usuario y la contraseña de la cámara: se pone a {TARGET} fps fijos "
                              "en los dos streams, también de noche.")
@@ -57,12 +64,14 @@ class CameraFpsDialog(QDialog):
 
     def _apply(self):
         ip, user, pw, port = self._creds()
+        fmt = self.fmt.currentData() or ""
         self.ok_btn.setEnabled(False)
         self.status.setText("Guardando en la cámara…")
 
         def work():
             try:
-                self._sig.done.emit(camctl.write_fps(ip, user, pw, LOCK["fps"], port, low_lux=False), None)
+                self._sig.done.emit(camctl.write_fps(ip, user, pw, LOCK["fps"], port, low_lux=False,
+                                                     video_format=fmt or None), None)
             except camctl.CamError as e:
                 self._sig.done.emit(None, str(e))
             except Exception as e:                       # nada debe tumbar la ventana
@@ -80,11 +89,16 @@ class CameraFpsDialog(QDialog):
             self.cam["ctrl_port"] = port
         else:
             self.cam.pop("ctrl_port", None)
-        self.cam["cam_lock"] = {"fps": dict(LOCK["fps"]), "low_lux": False}
+        lock = {"fps": dict(LOCK["fps"]), "low_lux": False}
+        if self.fmt.currentData():
+            lock["format"] = self.fmt.currentData()
+        self.cam["cam_lock"] = lock
         self.cam.pop("light", None)
         if hasattr(self.parent(), "save"):
             self.parent().save()
         got = ", ".join(f"{s['label']} {s['fps']} fps" for s in result["streams"])
-        self.status.setText(f"✔ Desbloqueada: {got}. Queda guardado en la cámara y The Watcher lo vuelve a "
+        boot = (f" Cambió a {self.fmt.currentData()}: la cámara se está reiniciando (≈1 minuto sin imagen)."
+                if result.get("rebooted") else "")
+        self.status.setText(f"✔ Desbloqueada: {got}.{boot} Queda guardado en la cámara y The Watcher lo vuelve a "
                             "aplicar si se restablece de fábrica.")
-        QTimer.singleShot(1500, self.accept)
+        QTimer.singleShot(4000 if boot else 1500, self.accept)

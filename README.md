@@ -63,7 +63,8 @@ En **Releases → «The Watcher X.Y.Z»** (el marcado como *Latest*) están siem
   placas físicas (Wi-Fi interna, adaptador USB, Ethernet).
 - **Desbloquear FPS…** (clic derecho sobre la cámara): pide el usuario y la contraseña de iCSee y pone la cámara a
   **15 fps fijos** en los dos streams (habla con la cámara por su protocolo nativo, puerto 34567). Apaga el modo
-  poca luz, que baja los FPS de noche. Si el sensor de una cámara no llega a 15 (p. ej. una de doble lente a
+  poca luz, que baja los FPS de noche. «Formato de video» permite pasar la cámara a NTSC o PAL (se reinicia
+  ≈1 minuto). Si el sensor de una cámara no llega a 15 (p. ej. una de doble lente a
   12,5 fps), entrega su máximo. «Fluidez (FPS)» sigue limitando lo que se dibuja en pantalla.
   Queda guardado en la cámara (sobrevive a reinicios y cortes). Un restablecimiento de fábrica lo borra, así que
   The Watcher lo revisa al abrir y cada 10 minutos y lo **vuelve a aplicar solo** (con un aviso abajo a la

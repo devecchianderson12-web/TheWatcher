@@ -10,7 +10,9 @@ import struct
 
 PORT = 34567
 LOGIN, CONFIG_SET, CONFIG_GET = 1000, 1040, 1042
-OK = (100, 515)                 # 515 = correcto, pero la cámara pide reiniciar
+OK = (100, 515, 603)            # 515 / 603 = correcto, pero la cámara pide reiniciar para aplicarlo
+REBOOT = 1450                   # OPMachine
+FORMATS = ("NTSC", "PAL")       # NTSC: hasta 30 fps; PAL: hasta 25
 STREAMS = (("MainFormat", "Convencional"), ("ExtraFormat", "Transmisión"))
 
 
@@ -158,11 +160,30 @@ def read_fps(host, user, password, port=PORT):
         return _state(cam, cam.get("Simplify.Encode"), _max_fps(cam))
 
 
-def write_fps(host, user, password, wanted, port=PORT, low_lux=None, wifi=None):
+def _set_format(cam, fmt):
+    """Cambia el formato de video (NTSC / PAL). True si cambió: la cámara lo aplica al reiniciarse."""
+    loc = cam.get("General.Location")
+    if str(loc.get("VideoFormat", "")).upper() == fmt:
+        return False
+    loc["VideoFormat"] = fmt
+    cam.set("General.Location", loc)
+    return True
+
+
+def _reboot(cam):
+    try:
+        cam.request(REBOOT, {"Name": "OPMachine", "OPMachine": {"Action": "Reboot"},
+                             "SessionID": "0x%08X" % cam.session})
+    except CamError:                     # la cámara corta la conexión al reiniciarse
+        pass
+
+
+def write_fps(host, user, password, wanted, port=PORT, low_lux=None, wifi=None, video_format=None):
     """Pone los FPS pedidos ({"MainFormat": 25, "ExtraFormat": 15}), recortados al máximo.
     low_lux: True/False enciende o apaga el modo poca luz (None = no tocar).
     wifi: True = HD a 1536 kbps VBR con keyframe cada 8 s (menos tirones por WiFi); False = 2048 / 4 s.
-    Devuelve lo que la cámara aceptó de verdad (algunas recortan por resolución)."""
+    video_format: «NTSC» o «PAL» (None = no tocar); si cambia, la cámara se reinicia (≈1 minuto sin imagen).
+    Devuelve lo que la cámara aceptó de verdad (algunas recortan por resolución) y "rebooted"."""
     with Cam(host, port) as cam:
         cam.login(user, password)
         encode = cam.get("Simplify.Encode")
@@ -179,11 +200,15 @@ def write_fps(host, user, password, wanted, port=PORT, low_lux=None, wifi=None):
         cam.set("Simplify.Encode", encode)
         if low_lux is not None and _low_lux(cam) not in (None, low_lux):
             _set_low_lux(cam, low_lux)
-        return _state(cam, cam.get("Simplify.Encode"), top)
+        state = _state(cam, cam.get("Simplify.Encode"), top)
+        state["rebooted"] = bool(video_format) and _set_format(cam, video_format)
+        if state["rebooted"]:
+            _reboot(cam)
+        return state
 
 
 def enforce(host, user, password, profile, port=PORT):
-    """Deja la cámara como dice `profile` ({"fps": {"MainFormat": n, ...}, "low_lux": bool}; cada clave
+    """Deja la cámara como dice `profile` ({"fps": {"MainFormat": n, ...}, "low_lux": bool, "format": "NTSC"}; cada clave
     es opcional) y solo toca lo que difiere: tras un restablecimiento
     de fábrica la cámara vuelve a sus valores de fábrica y esto lo corrige. Devuelve qué corrigió."""
     fixed = []
@@ -205,4 +230,7 @@ def enforce(host, user, password, profile, port=PORT):
         if profile.get("low_lux") is not None and _low_lux(cam) not in (None, bool(profile["low_lux"])):
             _set_low_lux(cam, bool(profile["low_lux"]))
             fixed.append("modo poca luz")
+        if profile.get("format") in FORMATS and _set_format(cam, profile["format"]):
+            fixed.append(f"formato {profile['format']}")
+            _reboot(cam)
     return fixed
