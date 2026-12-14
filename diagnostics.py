@@ -129,7 +129,20 @@ def _gui_check():
     assert fd._rows["MainFormat"].maximum() == 25 and fd._rows["MainFormat"].value() == 25
     assert fd._rows["ExtraFormat"].value() == 12
     assert fd.steady.isChecked() and fd.wifi.isChecked()
+    assert not fd.light.isEnabled()                      # sin luz blanca informada: no se ofrece
     assert not fd.grab().isNull()
+    import fpsunlock as FU                                # desbloqueo: criterio de «parejo» y guardián
+    assert FU.steady(15.0, 0.08, 15) and not FU.steady(13.0, 0.08, 15) and not FU.steady(15.0, 2.0, 15)
+    lock_cam = dict(cam, cam_lock={"fps": {"MainFormat": 15}}, light="Close", ctrl_password="x")
+    assert FU.profile(lock_cam) == {"fps": {"MainFormat": 15}, "light": "Close"} and FU.profile(cam) == {}
+    gd, saved_cams = FU.Guardian(win), win.cfg["cameras"]
+    win.cfg["cameras"] = [lock_cam]
+    assert len(gd.jobs()) == 1
+    gd._bad.add((lock_cam.get("ip"), lock_cam.get("user", ""), "x"))
+    assert gd.jobs() == []                                # contraseña rechazada: no reintenta
+    win.cfg["cameras"] = saved_cams
+    win._cam_notice("Prueba", "aviso")                    # aviso del guardián
+    assert win.cam_toast.isVisible()
     import guard as GD                                    # alarma de sabotaje: un sacudón la dispara
     hits = []
     clk = [0.0]

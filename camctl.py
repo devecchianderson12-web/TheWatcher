@@ -1,6 +1,8 @@
 """Control de la cámara por su protocolo nativo (DVRIP / NetSurveillance, puerto 34567).
 Es el mismo que usan iCSee y XMEye. Sirve para leer y cambiar los FPS que la cámara codifica
-(no solo los que se muestran), respetando el máximo que admite cada cámara."""
+(no solo los que se muestran), el modo poca luz y la luz blanca de cada cámara.
+Lo que se cambia queda guardado en la cámara (sobrevive a reinicios y cortes); un restablecimiento
+de fábrica lo borra, y por eso The Watcher lo vuelve a aplicar solo (ver fpsunlock.Guardian)."""
 import hashlib
 import json
 import socket
@@ -10,7 +12,8 @@ PORT = 34567
 LOGIN, CONFIG_SET, CONFIG_GET = 1000, 1040, 1042
 OK = (100, 515)                 # 515 = correcto, pero la cámara pide reiniciar
 STREAMS = (("MainFormat", "Convencional"), ("ExtraFormat", "Transmisión"))
-LIMIT = 15                      # tope propio: más FPS satura el Wi-Fi de las cámaras y se cortan
+LIGHT_MODES = (("Auto", "Automática (se prende de noche)"), ("Close", "Apagada"),
+               ("KeepOpen", "Siempre encendida"))
 
 
 class CamError(Exception):
@@ -95,15 +98,13 @@ class Cam:
 
 
 def _max_fps(cam):
-    """Máximo de FPS: el de la cámara (25 en PAL, 30 en NTSC; si no se sabe, 30) con tope en LIMIT."""
-    top = 30
+    """Máximo que se le puede pedir a la cámara: 25 en PAL, 30 en NTSC (si no se sabe, 30). Lo que
+    sostiene de verdad puede ser menos (sensor, Wi-Fi): eso lo mide fpsunlock.unlock."""
     try:
         fmt = (cam.get("General.Location") or {}).get("VideoFormat", "")
-        if fmt.upper() == "PAL":
-            top = 25
     except CamError:
-        pass
-    return min(top, LIMIT)
+        return 30
+    return 25 if fmt.upper() == "PAL" else 30
 
 
 def _streams(encode):
@@ -136,17 +137,40 @@ def _wifi_tuned(encode):
             and int(v.get("BitRate", 0)) <= WIFI_BITRATE)
 
 
+def _light(cam):
+    """Modo de la luz blanca («Auto», «Close», «KeepOpen»…). None si la cámara no tiene luz blanca."""
+    try:
+        v = cam.get("Camera.WhiteLight")
+    except CamError:
+        return None
+    return v.get("WorkMode") if isinstance(v, dict) else None
+
+
+def _set_light(cam, mode):
+    v = cam.get("Camera.WhiteLight")
+    v["WorkMode"] = mode
+    cam.set("Camera.WhiteLight", v)
+
+
+def _set_low_lux(cam, on):
+    px = cam.get("Camera.ParamEx")
+    for ch in px:
+        ch["LowLuxMode"] = int(on)
+    cam.set("Camera.ParamEx", px)
+
+
 def _state(cam, encode, top):
     streams = _streams(encode)
     if not streams:
         raise CamError("La cámara no informó la configuración de video")
-    return {"max": top, "streams": streams, "low_lux": _low_lux(cam), "wifi": _wifi_tuned(encode)}
+    return {"max": top, "streams": streams, "low_lux": _low_lux(cam), "wifi": _wifi_tuned(encode),
+            "light": _light(cam)}
 
 
 def read_fps(host, user, password, port=PORT):
     """Lee los FPS actuales de cada stream, el máximo admitido y los ajustes de fluidez.
     Devuelve {"max": int, "streams": [{channel, key, label, resolution, fps}, ...],
-    "low_lux": bool | None, "wifi": bool}."""
+    "low_lux": bool | None, "wifi": bool, "light": str | None}."""
     with Cam(host, port) as cam:
         cam.login(user, password)
         return _state(cam, cam.get("Simplify.Encode"), _max_fps(cam))
@@ -172,8 +196,45 @@ def write_fps(host, user, password, wanted, port=PORT, low_lux=None, wifi=None):
                 main["BitRate"], main["GOP"] = (WIFI_BITRATE, WIFI_GOP) if wifi else (STD_BITRATE, STD_GOP)
         cam.set("Simplify.Encode", encode)
         if low_lux is not None and _low_lux(cam) not in (None, low_lux):
-            px = cam.get("Camera.ParamEx")
-            for ch in px:
-                ch["LowLuxMode"] = int(low_lux)
-            cam.set("Camera.ParamEx", px)
+            _set_low_lux(cam, low_lux)
         return _state(cam, cam.get("Simplify.Encode"), top)
+
+
+def write_light(host, user, password, mode, port=PORT):
+    """Pone la luz blanca en «Auto», «Close» (apagada) o «KeepOpen» (siempre). Devuelve el modo final."""
+    with Cam(host, port) as cam:
+        cam.login(user, password)
+        if _light(cam) is None:
+            raise CamError("Esta cámara no tiene luz blanca")
+        _set_light(cam, mode)
+        return _light(cam)
+
+
+def enforce(host, user, password, profile, port=PORT):
+    """Deja la cámara como dice `profile` ({"fps": {"MainFormat": n, ...}, "low_lux": bool,
+    "light": modo}; cada clave es opcional) y solo toca lo que difiere: tras un restablecimiento
+    de fábrica la cámara vuelve a sus valores de fábrica y esto lo corrige. Devuelve qué corrigió."""
+    fixed = []
+    with Cam(host, port) as cam:
+        cam.login(user, password)
+        wanted = profile.get("fps") or {}
+        if wanted:
+            encode = cam.get("Simplify.Encode")
+            top, dirty = _max_fps(cam), False
+            for cfg in encode:
+                for key, value in wanted.items():
+                    v = (cfg.get(key) or {}).get("Video")
+                    want = max(1, min(int(value), top))
+                    if v and "FPS" in v and int(v["FPS"]) != want:
+                        v["FPS"], dirty = want, True
+            if dirty:
+                cam.set("Simplify.Encode", encode)
+                fixed.append("FPS")
+        if profile.get("low_lux") is not None and _low_lux(cam) not in (None, bool(profile["low_lux"])):
+            _set_low_lux(cam, bool(profile["low_lux"]))
+            fixed.append("modo poca luz")
+        light = profile.get("light")
+        if light and _light(cam) not in (None, light):
+            _set_light(cam, light)
+            fixed.append("luz")
+    return fixed

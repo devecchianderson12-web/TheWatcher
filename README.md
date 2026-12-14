@@ -61,15 +61,23 @@ En **Releases → «The Watcher X.Y.Z»** (el marcado como *Latest*) están siem
   (**CPU, RAM, GPU, tráfico de red**), la unidad de la red (automático en bytes o en bits, KB/s, MB/s, Kbps,
   Mbps, Gbps), si se ve la bajada, la subida o ambas, la opacidad y cada cuánto se actualiza. La red suma las
   placas físicas (Wi-Fi interna, adaptador USB, Ethernet).
-- **FPS de la cámara (máx. 15)…** (clic derecho): cambia los cuadros que **graba la cámara**, no solo los
-  que se muestran. Habla con la cámara por su protocolo nativo (puerto 34567, el de iCSee) con el usuario y la
-  contraseña de iCSee. El tope es 15 fps (más satura el Wi-Fi de las cámaras); si a esa resolución admite menos,
-  la cámara lo recorta y el diálogo te muestra lo que aceptó de verdad. «Fluidez (FPS)» sigue limitando lo que se
-  dibuja en pantalla.
+- **Desbloquear FPS…** (clic derecho): cambia los cuadros que **graba la cámara**, no solo los que se muestran.
+  Habla con la cámara por su protocolo nativo (puerto 34567, el de iCSee) con el usuario y la contraseña de iCSee.
+  El botón **Desbloquear FPS** prueba de mayor a menor (30 en NTSC / 25 en PAL, 20, 15, 12…), mide lo que llega
+  de verdad por los dos streams a la vez y deja **el valor más alto que la cámara sostiene parejo, sin caídas**
+  (la estabilidad manda sobre el tope). Si el sensor no da más (p. ej. una cámara de doble lente a 12,5 fps), lo
+  detecta y salta directo a ese valor. También se pueden elegir a mano con «Leer de la cámara». «Fluidez (FPS)»
+  sigue limitando lo que se dibuja en pantalla.
   - **FPS fijos también con poca luz:** apaga el modo poca luz de la cámara, que baja los FPS para aclarar la
-    imagen (de noche se ve más oscuro).
+    imagen (de noche se ve más oscuro). «Desbloquear FPS» lo apaga siempre.
   - **HD optimizado para WiFi:** 1536 kbps VBR y keyframe cada 8 s. El keyframe es el cuadro pesado que, al pasar
     por WiFi, atrasa a los demás y hace que los FPS bajen y suban.
+- **Luz de la cámara…** (clic derecho): la luz blanca de cada cámara la maneja The Watcher: automática (se prende
+  de noche), apagada o siempre encendida; o «No la maneja The Watcher» para dejarla como esté.
+- **Ajustes que no se pierden:** FPS, modo poca luz y luz quedan guardados en la cámara (sobreviven a reinicios y
+  cortes). Un restablecimiento de fábrica los borra, así que The Watcher los revisa al abrir y cada 10 minutos y
+  los **vuelve a aplicar solo** (con un aviso abajo a la derecha). Usa el usuario y la contraseña cargados en
+  «Desbloquear FPS…»; si dejan de servir no reintenta (evita que la cámara bloquee el usuario) y te avisa.
   Como se guarda en la cámara, vale para cualquier app (también iCSee).
 - **Actualizaciones:** al rato de abrir y cada 3 horas revisa el Release. Si hay una versión más nueva aparece
   un cartel abajo a la derecha con **Actualizar**: la descarga, reemplaza la vieja (sin dejar copias) y se

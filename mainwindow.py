@@ -14,7 +14,8 @@ from security import Security
 from settings_dialog import SettingsDialog, gear_icon
 from stream_manager import QUALITY_MAIN
 from ui import CamerasDialog, PerfBadge, VideoWidget, fill_perf_menu, perf_items
-from update_ui import Updater
+from fpsunlock import Guardian
+from update_ui import Updater, UpdateToast
 
 MODES = [
     ("grid", "Cuadrícula", "Todas las cámaras en cuadrícula automática, sin huecos"),
@@ -74,9 +75,21 @@ class MainWindow(QWidget):
             self.security.start()
         if not self.cfg["cameras"]:
             QTimer.singleShot(300, self.manage_cameras)
+        self.cam_toast = UpdateToast(self)        # avisos del guardián de FPS/luz
+        self.cam_toast.go.hide()
+        self.cam_toast.close_btn.clicked.connect(self.cam_toast.fade)
+        self.guardian = Guardian(self)            # vuelve a aplicar FPS y luz si una cámara se restablece
+        self.guardian.bridge.fixed.connect(lambda name, what: self._cam_notice(
+            f"Ajustes reaplicados · {name}",
+            "La cámara había perdido sus ajustes (¿restablecimiento?). Se volvió a poner: " + ", ".join(what) + "."))
+        self.guardian.bridge.auth.connect(lambda name: self._cam_notice(
+            f"No pude entrar a {name}",
+            "La contraseña de control ya no sirve, así que no reviso sus FPS ni su luz. Cargala de nuevo en "
+            "«Desbloquear FPS…» (clic derecho sobre la cámara)."))
         self.updater = Updater(self)              # cartel «Hay una actualización» (abajo a la derecha)
         if os.environ.get("QT_QPA_PLATFORM") != "offscreen":     # no en el autodiagnóstico
             self.updater.start()
+            self.guardian.start()
 
     # ---- barra inferior ----
     def _build_toolbar(self):
@@ -153,6 +166,7 @@ class MainWindow(QWidget):
         self.exit_btn.hide()
         if hasattr(self, "updater"):
             QTimer.singleShot(0, self.updater.reposition)
+            QTimer.singleShot(0, self.cam_toast.reposition)
         if on:
             self._edge_timer.start()
         else:
@@ -166,6 +180,8 @@ class MainWindow(QWidget):
             self.exit_btn.move(self.width() - self.exit_btn.width() - 12, 12)
         if hasattr(self, "updater"):
             self.updater.reposition()
+            if self.cam_toast.isVisible():
+                self.cam_toast.reposition()
         if getattr(self, "security", None) is not None:
             self.security.reposition()
 
@@ -240,9 +256,17 @@ class MainWindow(QWidget):
         for w in self.widgets:
             w.worker.fps = self._fps_zoom() if w is self.zoomed else value
 
-    def camera_fps(self, cam):
-        """FPS que codifica la cámara (por su protocolo nativo), hasta el máximo de cada una."""
-        qexec(CameraFpsDialog(cam, self))
+    def camera_fps(self, cam, light=False):
+        """Desbloquear FPS / luz de la cámara (por su protocolo nativo). Lo elegido lo mantiene self.guardian."""
+        qexec(CameraFpsDialog(cam, self, focus_light=light))
+
+    def _cam_notice(self, title, text):
+        """Aviso breve abajo a la derecha (reusa el cartel de actualización si no está ocupado)."""
+        toast = self.cam_toast
+        toast.title.setText(title)
+        toast.text.setText(text)
+        toast.pop()
+        QTimer.singleShot(20_000, toast.fade)
 
     def set_fps_zoom(self, value):
         self.cfg["fps_zoom"] = value
