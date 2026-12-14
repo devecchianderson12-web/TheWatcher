@@ -399,7 +399,6 @@ class VideoWidget(QWidget):
         show.setChecked(bool(self.app.cfg.get("show_fps")))
         show.triggered.connect(lambda _=False: self.app.toggle_show_fps())
         menu.addAction("Desbloquear FPS…", lambda: self.app.camera_fps(self.cam))
-        menu.addAction("Luz de la cámara…", lambda: self.app.camera_fps(self.cam, light=True))
         ptz = menu.addAction("Control PTZ (mover la cámara y guardar posiciones)")
         ptz.setCheckable(True)
         ptz.setChecked(self.ptz is not None)

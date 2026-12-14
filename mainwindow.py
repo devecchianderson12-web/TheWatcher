@@ -75,16 +75,16 @@ class MainWindow(QWidget):
             self.security.start()
         if not self.cfg["cameras"]:
             QTimer.singleShot(300, self.manage_cameras)
-        self.cam_toast = UpdateToast(self)        # avisos del guardián de FPS/luz
+        self.cam_toast = UpdateToast(self)        # avisos del guardián de FPS
         self.cam_toast.go.hide()
         self.cam_toast.close_btn.clicked.connect(self.cam_toast.fade)
-        self.guardian = Guardian(self)            # vuelve a aplicar FPS y luz si una cámara se restablece
+        self.guardian = Guardian(self)            # vuelve a aplicar los FPS si una cámara se restablece
         self.guardian.bridge.fixed.connect(lambda name, what: self._cam_notice(
             f"Ajustes reaplicados · {name}",
             "La cámara había perdido sus ajustes (¿restablecimiento?). Se volvió a poner: " + ", ".join(what) + "."))
         self.guardian.bridge.auth.connect(lambda name: self._cam_notice(
             f"No pude entrar a {name}",
-            "La contraseña de control ya no sirve, así que no reviso sus FPS ni su luz. Cargala de nuevo en "
+            "La contraseña de control ya no sirve, así que no reviso sus FPS. Cargala de nuevo en "
             "«Desbloquear FPS…» (clic derecho sobre la cámara)."))
         self.updater = Updater(self)              # cartel «Hay una actualización» (abajo a la derecha)
         if os.environ.get("QT_QPA_PLATFORM") != "offscreen":     # no en el autodiagnóstico
@@ -256,9 +256,9 @@ class MainWindow(QWidget):
         for w in self.widgets:
             w.worker.fps = self._fps_zoom() if w is self.zoomed else value
 
-    def camera_fps(self, cam, light=False):
-        """Desbloquear FPS / luz de la cámara (por su protocolo nativo). Lo elegido lo mantiene self.guardian."""
-        qexec(CameraFpsDialog(cam, self, focus_light=light))
+    def camera_fps(self, cam):
+        """Desbloquear FPS: 15 fps fijos en la cámara (por su protocolo nativo). Lo mantiene self.guardian."""
+        qexec(CameraFpsDialog(cam, self))
 
     def _cam_notice(self, title, text):
         """Aviso breve abajo a la derecha (reusa el cartel de actualización si no está ocupado)."""

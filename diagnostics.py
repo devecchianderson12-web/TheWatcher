@@ -121,20 +121,15 @@ def _gui_check():
                 OnvifDialog(set()), NetScanDialog(set())):
         assert not dlg.grab().isNull()
         dlg._stop.set() if hasattr(dlg, "_stop") else None
-    fd = CameraFpsDialog(cam)                             # FPS de la cámara: tope por cámara
-    fd._show({"max": 25, "streams": [
-        {"channel": 0, "key": "MainFormat", "label": "Convencional", "resolution": "3M", "fps": 30},
-        {"channel": 0, "key": "ExtraFormat", "label": "Transmisión", "resolution": "D1", "fps": 12}],
-        "low_lux": False, "wifi": True})
-    assert fd._rows["MainFormat"].maximum() == 25 and fd._rows["MainFormat"].value() == 25
-    assert fd._rows["ExtraFormat"].value() == 12
-    assert fd.steady.isChecked() and fd.wifi.isChecked()
-    assert not fd.light.isEnabled()                      # sin luz blanca informada: no se ofrece
+    fd = CameraFpsDialog(cam)                             # Desbloquear FPS: 15 fijos y se guarda el candado
+    fd._on_done({"streams": [{"label": "Convencional", "fps": 15}, {"label": "Transmisión", "fps": 15}]}, None)
+    assert cam.pop("cam_lock") == {"fps": {"MainFormat": 15, "ExtraFormat": 15}, "low_lux": False}
+    for k in ("ctrl_user", "ctrl_password"):
+        cam.pop(k, None)
     assert not fd.grab().isNull()
-    import fpsunlock as FU                                # desbloqueo: criterio de «parejo» y guardián
-    assert FU.steady(15.0, 0.08, 15) and not FU.steady(13.0, 0.08, 15) and not FU.steady(15.0, 2.0, 15)
-    lock_cam = dict(cam, cam_lock={"fps": {"MainFormat": 15}}, light="Close", ctrl_password="x")
-    assert FU.profile(lock_cam) == {"fps": {"MainFormat": 15}, "light": "Close"} and FU.profile(cam) == {}
+    import fpsunlock as FU                                # guardián: reaplica tras un restablecimiento
+    lock_cam = dict(cam, cam_lock={"fps": {"MainFormat": 15}}, ctrl_password="x")
+    assert FU.profile(lock_cam) == {"fps": {"MainFormat": 15}} and FU.profile(cam) == {}
     gd, saved_cams = FU.Guardian(win), win.cfg["cameras"]
     win.cfg["cameras"] = [lock_cam]
     assert len(gd.jobs()) == 1
